@@ -52,6 +52,8 @@ namespace McpBridge.Mcp
                 {
                     id = new { type = "integer", description = "Entity id (as reported by 'entities')." },
                     address = new { type = "string", description = "Entity address; use instead of id." },
+                    withStats = new { type = "boolean", description = "Include the full stat dictionaries (hundreds of entries; default false)." },
+                    statsFilter = new { type = "string", description = "Return only stats whose name contains this substring." },
                 }),
                 true,
                 args => this.EntityDetail(args)));
@@ -120,7 +122,7 @@ namespace McpBridge.Mcp
             return PluginUiElementReflection.CreateUiElement(address, parents) as UiElementBase;
         }
 
-        private static object DescribeEntity(Entity entity, StdTuple3DFloat? playerGrid, bool detailed)
+        private static object DescribeEntity(Entity entity, StdTuple3DFloat? playerGrid, bool detailed, bool withStats = false, string statsFilter = null)
         {
             var grid = TryGrid(entity, out var gx, out var gy, out var terrain);
             double? distance = null;
@@ -208,14 +210,45 @@ namespace McpBridge.Mcp
 
             if (entity.TryGetComponent<Stats>(out var stats))
             {
-                summary["stats"] = new
+                // The player's stat dictionaries run to several hundred entries each — far too much
+                // to dump on every call, so they are summarised unless explicitly requested.
+                if (!string.IsNullOrEmpty(statsFilter))
                 {
-                    fromItems = stats.StatsChangedByItems.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value),
-                    fromBuffsAndActions = stats.StatsChangedByBuffAndActions.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value),
-                };
+                    summary["stats"] = new
+                    {
+                        filter = statsFilter,
+                        fromItems = FilterStats(stats.StatsChangedByItems, statsFilter),
+                        fromBuffsAndActions = FilterStats(stats.StatsChangedByBuffAndActions, statsFilter),
+                    };
+                }
+                else if (withStats)
+                {
+                    summary["stats"] = new
+                    {
+                        fromItems = stats.StatsChangedByItems.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value),
+                        fromBuffsAndActions = stats.StatsChangedByBuffAndActions.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value),
+                    };
+                }
+                else
+                {
+                    summary["stats"] = new
+                    {
+                        note = "pass withStats:true for the full dictionaries, or statsFilter to narrow them",
+                        fromItemsCount = stats.StatsChangedByItems.Count,
+                        fromBuffsAndActionsCount = stats.StatsChangedByBuffAndActions.Count,
+                    };
+                }
             }
 
             return summary;
+        }
+
+        private static Dictionary<string, int> FilterStats<TKey>(Dictionary<TKey, int> source, string filter)
+        {
+            return source
+                .Select(kv => new KeyValuePair<string, int>(kv.Key.ToString(), kv.Value))
+                .Where(kv => kv.Key.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(kv => kv.Key, kv => kv.Value);
         }
 
         private static IEnumerable<KeyValuePair<string, IntPtr>> ComponentMap(Entity entity)
@@ -408,7 +441,12 @@ namespace McpBridge.Mcp
                 playerGrid = new StdTuple3DFloat(playerRender.GridPosition.X, playerRender.GridPosition.Y, 0);
             }
 
-            return DescribeEntity(found, playerGrid, true);
+            return DescribeEntity(
+                found,
+                playerGrid,
+                true,
+                ParseBool(args, "withStats", false),
+                ParseString(args, "statsFilter", null));
         }
 
         private object UiRoots()

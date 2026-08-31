@@ -10,7 +10,8 @@ OffsetHelper) — and inherits the elevation GameHelper needs to attach.
 
 ## Status
 
-**Phase 1** — transport + process/state introspection + raw read primitives.
+**Phases 1-2** — transport, process/state introspection, raw read primitives, and the parsed
+entity / UI / Atlas surface.
 
 | Tool | Game thread | What it does |
 |---|---|---|
@@ -39,9 +40,30 @@ Both scans take `budgetMs` (default 45 s) and report `regionsScanned` / `bytesSc
 - Reading another process caps out near 200-300 MB/s, so a full ~12 GB walk needs ~40 s. Matching
   must be vectorised (`Span.IndexOf`); a naive per-offset compare cannot finish in any usable budget.
 
-Planned: entities/components, stats, UI-tree and Atlas tools on top of GameHelper's parsed objects
-(Phase 2), then in-process extras — highlighting an address/element in the overlay, waiting on game
-events, and reading other plugins' resolved state (Phase 3).
+### Phase 2 — parsed game objects (no bridge-owned offsets)
+
+| Tool | Game thread | What it does |
+|---|---|---|
+| `entities` | yes | area entity list, filterable by metadata path, sorted by distance: id, address, path, type/subtype/state, grid, life, rarity |
+| `entity` | yes | one entity in full: component name→address map, life, render, mods (`ModNames`), buffs, stats (`withStats` / `statsFilter` — the dictionaries run to hundreds of entries) |
+| `ui_roots` | yes | named UI roots GameHelper tracks, with addresses, visibility and child counts |
+| `ui_element` | yes | walk the UI tree from a named root or address along a path of child indices |
+| `atlas_nodes` | yes | Atlas nodes: map id, display name, grid, biome, state, content names, badges, effects, connections (Atlas panel must be open) |
+| `atlas_node` | yes | one node by index or grid, plus raw content tokens and badge ids |
+
+Two places where the core keeps things to itself, and how the bridge gets at them — both are
+brittle points worth knowing about:
+
+- `Entity.componentAddresses` is `internal`, so the component map is read reflectively rather than
+  re-deriving the lookup (and re-introducing offsets).
+- `UiElementBase`'s constructor is `internal`; elements are built through the core's own
+  `PluginUiElementReflection` helper, which exists for exactly this.
+
+UI leaf text uses the `+0x4C0` heuristic — the one offset the bridge still owns — and is reported
+as best-effort (`null` when it does not resolve).
+
+Planned (Phase 3): in-process extras that only make sense inside GameHelper — highlighting an
+address/element in the overlay, waiting on game events, and reading other plugins' resolved state.
 
 ## Design notes
 
