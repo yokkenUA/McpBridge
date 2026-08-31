@@ -1,117 +1,135 @@
 # McpBridge
 
-A **GameHelper2 plugin** that exposes a read-only **MCP endpoint** over loopback, so tooling
-(Claude Code, scripts) can query live Path of Exile 2 state *through GameHelper itself*.
+A **GameHelper2 plugin** that lets an **AI agent read the running game**.
 
-The point: **stop maintaining a second copy of the game offsets.** The standalone research tool
-carried its own AOB signature and struct offsets and broke on its own schedule. Running inside
-GameHelper, the bridge reuses `Core.States` — offsets that upstream already maintains (plus their
-OffsetHelper) — and inherits the elevation GameHelper needs to attach.
+It exposes an [MCP](https://modelcontextprotocol.io) endpoint on loopback, so a client like Claude
+Code can ask the game direct questions — *what is around me, what does this UI element hold, what is
+on the Atlas, what changed at this address* — and get structured answers instead of guesses or
+screenshots.
 
-## Status
+Everything is **read-only**. No tool writes game memory, sends input, or automates play.
 
-**Phases 1-2** — transport, process/state introspection, raw read primitives, and the parsed
-entity / UI / Atlas surface.
+## Why a plugin
 
-| Tool | Game thread | What it does |
-|---|---|---|
-| `status` | yes | attached?, PID, main module base/size, game state, foreground, area loaded |
-| `state` | yes | addresses of InGameState / AreaInstance / WorldData / GameUi / LocalPlayer / ServerData, area id+name+level+hash, entity counts |
-| `read_value_at` | no | one typed value (`u8…u64`, `i8…i64`, `f32`, `f64`, `ptr`) |
-| `read_bytes_at` | no | hex dump (16/row + ASCII gutter), max 4096 bytes |
-| `read_w_string` | no | MSVC `std::wstring` incl. small-string optimisation |
-| `read_string` | no | null-terminated buffer, `utf16` or `utf8` |
-| `find_ptr_to` | no | pointer back-search over committed private memory |
-| `find_string` | no | UTF-16 substring scan over the same regions |
+Reading a game normally means maintaining your own signature scan and a pile of struct offsets that
+break on patch day. This plugin sits inside GameHelper and answers from `Core.States` — the offsets
+GameHelper already maintains — so it keeps working for as long as GameHelper does, and it inherits
+the elevation needed to attach to the game.
 
-Both scans take `budgetMs` (default 45 s) and report `regionsScanned` / `bytesScanned` alongside
-`timedOut`, so a truncated walk is visible instead of looking like a clean miss. They also take a
-window — `startAddress`/`endAddress`, or `nearAddress` + `windowMb` — which turns a ~40 s full walk
-into a targeted scan that finishes well inside a client timeout.
+Living in-process also buys things an outside tool simply cannot do: it can draw on the overlay, and
+it can wait on a game event instead of polling for it.
 
-`atlas_nodes` pages: `offset` plus `hasMore` in the reply (a loaded atlas can hold ~1000 nodes and one
-call returns at most 500).
+## Install
 
-### Scanning gotchas (learned the hard way)
+1. Drop the project into `Plugins/McpBridge` and build it:
 
-- `VirtualQueryEx` needs **`PROCESS_QUERY_INFORMATION`** (or the LIMITED variant). A handle with
-  only `PROCESS_VM_READ` reads memory fine but fails every region query — the walk then covers zero
-  regions and returns "0 matches", which is indistinguishable from a real miss. The first failed
-  query now throws instead.
-- `ReadProcessMemory` reads **exactly** the requested length: passing a shared 1 MB buffer fails
-  outright on any smaller region. Chunks use exactly-sized buffers.
-- Accept **any readable** protection, not just read-write: read-only and untouched copy-on-write
-  pages hold plenty of the strings worth finding.
-- Reading another process caps out near 200-300 MB/s, so a full ~12 GB walk needs ~40 s. Matching
-  must be vectorised (`Span.IndexOf`); a naive per-offset compare cannot finish in any usable budget.
+   ```powershell
+   dotnet build Plugins\McpBridge\McpBridge.csproj -c Debug
+   ```
 
-### Phase 2 — parsed game objects (no bridge-owned offsets)
+   The build copies the DLL into GameHelper's `Plugins` output folder.
+2. **Restart GameHelper** (it holds plugin DLLs while running), then enable **McpBridge** in the
+   plugin list. The endpoint auto-starts on port **3002**; the settings panel shows its status, lets
+   you change the port, and lists recent activity.
+3. Point your MCP client at it. For Claude Code, in `.mcp.json`:
 
-| Tool | Game thread | What it does |
-|---|---|---|
-| `entities` | yes | area entity list, filterable by metadata path, sorted by distance: id, address, path, type/subtype/state, grid, life, rarity |
-| `entity` | yes | one entity in full: component name→address map, life, render, mods (`ModNames`), buffs, stats (`withStats` / `statsFilter` — the dictionaries run to hundreds of entries) |
-| `ui_roots` | yes | named UI roots GameHelper tracks, with addresses, visibility and child counts |
-| `ui_element` | yes | walk the UI tree from a named root or address along a path of child indices |
-| `atlas_nodes` | yes | Atlas nodes: map id, display name, grid, biome, state, content names, badges, effects, connections (Atlas panel must be open) |
-| `atlas_node` | yes | one node by index or grid, plus raw content tokens and badge ids |
+   ```json
+   {
+     "mcpServers": {
+       "gh-bridge": { "type": "http", "url": "http://127.0.0.1:3002" }
+     }
+   }
+   ```
 
-Two places where the core keeps things to itself, and how the bridge gets at them — both are
-brittle points worth knowing about:
+The game and GameHelper must be running for tools to return data; the plugin re-attaches on its own
+when you restart the game.
 
-- `Entity.componentAddresses` is `internal`, so the component map is read reflectively rather than
-  re-deriving the lookup (and re-introducing offsets).
-- `UiElementBase`'s constructor is `internal`; elements are built through the core's own
-  `PluginUiElementReflection` helper, which exists for exactly this.
+## What the agent can ask
 
-UI leaf text uses the `+0x4C0` heuristic — the one offset the bridge still owns — and is reported
-as best-effort (`null` when it does not resolve).
+### Game state and raw memory
 
-### Phase 3 — things only an in-process bridge can do
+| Tool | What it does |
+|---|---|
+| `status` | is the game attached, PID, main module base/size, game state, area loaded |
+| `state` | addresses of InGameState / AreaInstance / WorldData / GameUi / LocalPlayer / ServerData, plus area id, name, level, hash and entity counts |
+| `read_value_at` | one typed value (`u8…u64`, `i8…i64`, `f32`, `f64`, `ptr`) |
+| `read_bytes_at` | hex dump, 16 bytes per row with an ASCII gutter |
+| `read_w_string` | MSVC `std::wstring`, small-string optimisation handled |
+| `read_string` | null-terminated buffer, `utf16` or `utf8` |
+| `find_ptr_to` | pointer back-search — who points at this address |
+| `find_string` | UTF-16 substring scan over committed memory |
 
-| Tool | Game thread | What it does |
-|---|---|---|
-| `highlight` | yes | outlines a UI element (address), an Atlas node (index/grid) or an entity (id) on the game overlay, with a label, colour and self-expiry |
-| `highlight_clear` | no | removes every marker |
-| `wait_for` | no | blocks until `areaChange`, `uiVisible` (named root), `atlasReady`, or `valueChanged` (address+type) — instead of polling |
-| `plugins` | yes | which plugins GameHelper has loaded and which are enabled |
-| `plugin_state` | yes | another plugin's live settings/state, flattened to primitives |
+Both scans report `regionsScanned` / `bytesScanned` next to `timedOut`, so a truncated walk is
+visible instead of looking like a clean miss. A full walk of a multi-gigabyte process takes ~40 s;
+when you already know roughly where to look, pass a window (`startAddress`/`endAddress`, or
+`nearAddress` + `windowMb`) and it returns immediately.
 
-Markers and watchers are driven from `DrawUI`: `LiveOverlay.Tick()` evaluates pending `wait_for`
-predicates on the render thread, `Draw()` paints markers on the background draw list. Entity markers
-re-project every frame through `WorldData.WorldToScreen`, so they track a moving target.
+### Parsed game objects
 
-`wait_for` holds an HTTP worker (not the game thread) for up to `timeoutMs`. MCP clients usually give
-up around 60 s, so keep `timeoutMs` under that when calling as a tool, or POST directly for longer waits.
+| Tool | What it does |
+|---|---|
+| `entities` | entities in the area, filterable by metadata path, sorted by distance: id, address, path, type, grid, life, rarity |
+| `entity` | one entity in full: component name→address map, life, render, mods, buffs, stats (`withStats` / `statsFilter` — the dictionaries hold hundreds of entries) |
+| `ui_roots` | named UI roots GameHelper tracks, with addresses, visibility and child counts |
+| `ui_element` | walk the UI tree from a root or address along a path of child indices |
+| `atlas_nodes` | Atlas nodes: map id, name, grid, biome, state, content, badges, effects, connections (pages via `offset` / `hasMore`) |
+| `atlas_node` | one node by index or grid, plus its raw content tokens and badge ids |
 
-`plugins`/`plugin_state` reach `PManager` reflectively (it is `internal`), which is the third internal
-API the bridge depends on — see the brittle-points list above.
+Atlas tools need the Atlas (WORLD) panel open — that is when GameHelper caches the nodes.
 
-## Design notes
+### Live, in-process
 
-- **Transport** is a hand-rolled JSON-RPC 2.0 over `HttpListener` (`127.0.0.1` only, stateless).
+| Tool | What it does |
+|---|---|
+| `highlight` | outline a UI element, Atlas node or entity on the game overlay, with a label and colour; it expires on its own |
+| `highlight_clear` | remove every marker |
+| `wait_for` | block until `areaChange`, `uiVisible` (named root), `atlasReady`, or `valueChanged` (address + type) |
+| `plugins` | which plugins GameHelper has loaded, and which are enabled |
+| `plugin_state` | another plugin's live settings/state, flattened to primitives |
+
+`highlight` is the answer to "which one do you mean" — the agent can point at a thing on your screen
+instead of describing an address. Entity markers re-project every frame, so they follow a moving
+target.
+
+`wait_for` holds an HTTP worker (never the game thread) until the condition holds. MCP clients
+usually abandon a call around 60 s, so keep `timeoutMs` under that when calling it as a tool.
+
+## How it works
+
+- **Transport** — hand-rolled JSON-RPC 2.0 over `HttpListener`, bound to `127.0.0.1`, stateless.
   ASP.NET Core was deliberately avoided: pulling it into a plugin assembly-load-context makes
-  GameHelper's hot-unload unreliable.
-- **Threading.** GameHelper mutates its parsed `RemoteObject`s per frame, so tools that read
+  GameHelper's plugin hot-unload unreliable.
+- **Threading** — GameHelper rebuilds its parsed objects every frame, so tools that read
   `Core.States` are marshalled onto the render thread by `FrameDispatcher` (drained in `DrawUI`
-  within a per-frame budget). Raw memory reads and heap scans use the bridge's own read-only
-  process handle and run straight on the HTTP worker thread — they never stall the game.
-- **Read-only.** No tool writes game memory.
+  inside a per-frame budget). Raw reads and memory scans use the plugin's own read-only process
+  handle and run on the HTTP worker, so a multi-second scan never stalls the game.
+- **Overlay and events** — `LiveOverlay.Tick()` evaluates pending `wait_for` predicates on the render
+  thread and `Draw()` paints markers on the ImGui background draw list.
 
-## Build / use
+### Notes for contributors
 
-Built as part of the fork's plugin set (the project lives at `GIT/Plugins/McpBridge`, mounted via a
-directory junction):
+Three GameHelper APIs are `internal`, and the plugin reaches them by reflection. They are the most
+likely things to break when the core changes:
 
-```powershell
-dotnet build GIT\Plugins\McpBridge\McpBridge.csproj -c Debug
-```
+- `Entity.componentAddresses` — the component name→address map behind `entity`.
+- `UiElementBase`'s constructor — elements are built through the core's own
+  `PluginUiElementReflection` helper, which exists for this purpose.
+- `PManager.Plugins` — the loaded-plugin list behind `plugins` / `plugin_state`.
 
-GameHelper shadow-copies plugin DLLs, so **restart GameHelper** after a rebuild. Enable *McpBridge*
-in the plugin list; the endpoint auto-starts on port **3002** (3001 is the old standalone server).
+Memory scanning has four non-obvious requirements, all of which look identical when you get them
+wrong — the scan quietly reports "0 matches":
 
-Client registration (`.mcp.json`):
+- `VirtualQueryEx` needs **`PROCESS_QUERY_INFORMATION`** (or the LIMITED variant). A handle with only
+  `PROCESS_VM_READ` reads memory fine but fails every region query, so the walk covers nothing. The
+  first failed query now throws instead of returning empty.
+- `ReadProcessMemory` reads **exactly** the requested length, so a shared 1 MB buffer fails outright
+  on any smaller region. Chunks use exactly-sized buffers.
+- Accept **any readable** protection, not just read-write — read-only and untouched copy-on-write
+  pages hold plenty of what is worth finding.
+- Matching must be vectorised (`Span.IndexOf`); reading another process caps out near 200-300 MB/s,
+  so a naive per-offset compare cannot finish a full walk in any usable budget.
 
-```json
-"gh-bridge": { "type": "http", "url": "http://127.0.0.1:3002" }
-```
+## Safety
+
+Read-only by construction: there is no write, no input injection, and no automation. The endpoint
+listens on loopback only, and only while GameHelper runs with the plugin enabled.
