@@ -1,0 +1,357 @@
+// <copyright file="GameMemory.cs" company="yokkenUA">
+// Copyright (c) yokkenUA. All rights reserved.
+// </copyright>
+
+namespace McpBridge.Memory
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Runtime.InteropServices;
+    using System.Text;
+    using GameHelper;
+    using ProcessMemoryUtilities.Managed;
+    using ProcessMemoryUtilities.Native;
+
+    /// <summary>
+    ///     Raw read-only access to the attached game process. GameHelper keeps its own handle
+    ///     internal, so the bridge opens a separate read-only handle for the same PID — the same
+    ///     pattern the Atlas plugin already uses. Everything here is safe to call off the render thread.
+    /// </summary>
+    internal static class GameMemory
+    {
+        private const uint MemCommit = 0x1000;
+        private const uint MemPrivate = 0x20000;
+
+        private static readonly object Sync = new();
+        private static IntPtr handle = IntPtr.Zero;
+        private static uint handlePid;
+
+        private delegate void ScanChunk(IntPtr regionBase, byte[] buffer, int read, List<IntPtr> results, long[] total);
+
+        /// <summary>Gets the PID GameHelper is attached to (0 when detached).</summary>
+        public static uint Pid => Core.Process.Pid;
+
+        /// <summary>Gets a value indicating whether the game process is reachable.</summary>
+        public static bool Attached => Core.Process.Pid != 0 && EnsureHandle() != IntPtr.Zero;
+
+        /// <summary>Reads one blittable value.</summary>
+        public static bool TryRead<T>(IntPtr address, out T value)
+            where T : unmanaged
+        {
+            value = default;
+            if (address == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            var h = EnsureHandle();
+            if (h == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            T result = default;
+            if (!NativeWrapper.ReadProcessMemory(h, address, ref result))
+            {
+                return false;
+            }
+
+            value = result;
+            return true;
+        }
+
+        /// <summary>Reads a byte block; null when the read fails.</summary>
+        public static byte[] ReadBytes(IntPtr address, int length)
+        {
+            if (address == IntPtr.Zero || length <= 0)
+            {
+                return null;
+            }
+
+            var h = EnsureHandle();
+            if (h == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            var buffer = new byte[length];
+            if (!NativeWrapper.ReadProcessMemoryArray(h, address, buffer, out var read) || read <= 0)
+            {
+                return null;
+            }
+
+            if (read == length)
+            {
+                return buffer;
+            }
+
+            var trimmed = new byte[read];
+            Array.Copy(buffer, trimmed, read);
+            return trimmed;
+        }
+
+        /// <summary>Reads an MSVC std::wstring (SSO: inline up to 7 chars, otherwise a pointer).</summary>
+        public static string ReadStdWString(IntPtr address)
+        {
+            if (!TryRead<long>(address + 0x10, out var length) || length < 0 || length > 0x10000)
+            {
+                return null;
+            }
+
+            if (length == 0)
+            {
+                return string.Empty;
+            }
+
+            if (length < 8)
+            {
+                var inline = ReadBytes(address, (int)length * 2);
+                return inline == null ? null : Encoding.Unicode.GetString(inline);
+            }
+
+            if (!TryRead<IntPtr>(address, out var ptr) || ptr == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            var bytes = ReadBytes(ptr, (int)length * 2);
+            return bytes == null ? null : Encoding.Unicode.GetString(bytes);
+        }
+
+        /// <summary>Reads a null-terminated string (utf16 or utf8).</summary>
+        public static string ReadNullTerminated(IntPtr address, bool utf16, int maxChars)
+        {
+            var charSize = utf16 ? 2 : 1;
+            var bytes = ReadBytes(address, Math.Max(1, maxChars) * charSize);
+            if (bytes == null)
+            {
+                return null;
+            }
+
+            for (var i = 0; i + charSize <= bytes.Length; i += charSize)
+            {
+                var isNull = utf16 ? bytes[i] == 0 && bytes[i + 1] == 0 : bytes[i] == 0;
+                if (isNull)
+                {
+                    return utf16 ? Encoding.Unicode.GetString(bytes, 0, i) : Encoding.UTF8.GetString(bytes, 0, i);
+                }
+            }
+
+            return utf16 ? Encoding.Unicode.GetString(bytes) : Encoding.UTF8.GetString(bytes);
+        }
+
+        /// <summary>Pointer back-search: 8-byte-aligned fields equal to the target address.</summary>
+        public static ScanResult FindPointersTo(IntPtr target, int maxResults, int budgetMs)
+        {
+            var value = (long)target;
+            return ScanRegions(
+                budgetMs,
+                (regionBase, buffer, read, results, total) =>
+                {
+                    for (var i = 0; i + 8 <= read; i += 8)
+                    {
+                        if (BitConverter.ToInt64(buffer, i) != value)
+                        {
+                            continue;
+                        }
+
+                        total[0]++;
+                        if (results.Count < maxResults)
+                        {
+                            results.Add(regionBase + i);
+                        }
+                    }
+                });
+        }
+
+        /// <summary>Heap scan for a UTF-16 substring.</summary>
+        public static ScanResult FindString(string text, int maxResults, int budgetMs)
+        {
+            var needle = Encoding.Unicode.GetBytes(text);
+            if (needle.Length == 0)
+            {
+                return new ScanResult();
+            }
+
+            return ScanRegions(
+                budgetMs,
+                (regionBase, buffer, read, results, total) =>
+                {
+                    var limit = read - needle.Length;
+                    for (var i = 0; i <= limit; i += 2)
+                    {
+                        var match = true;
+                        for (var j = 0; j < needle.Length; j++)
+                        {
+                            if (buffer[i + j] != needle[j])
+                            {
+                                match = false;
+                                break;
+                            }
+                        }
+
+                        if (!match)
+                        {
+                            continue;
+                        }
+
+                        total[0]++;
+                        if (results.Count < maxResults)
+                        {
+                            results.Add(regionBase + i);
+                        }
+                    }
+                });
+        }
+
+        /// <summary>Drops the cached handle (plugin disabled / game restarted).</summary>
+        public static void Reset()
+        {
+            lock (Sync)
+            {
+                if (handle != IntPtr.Zero)
+                {
+                    NativeWrapper.CloseHandle(handle);
+                    handle = IntPtr.Zero;
+                }
+
+                handlePid = 0;
+            }
+        }
+
+        private static IntPtr EnsureHandle()
+        {
+            var pid = Core.Process.Pid;
+            if (pid == 0)
+            {
+                Reset();
+                return IntPtr.Zero;
+            }
+
+            lock (Sync)
+            {
+                if (handle != IntPtr.Zero && handlePid == pid)
+                {
+                    return handle;
+                }
+
+                if (handle != IntPtr.Zero)
+                {
+                    NativeWrapper.CloseHandle(handle);
+                    handle = IntPtr.Zero;
+                }
+
+                handle = NativeWrapper.OpenProcess(ProcessAccessFlags.VirtualMemoryRead, (int)pid);
+                handlePid = handle == IntPtr.Zero ? 0 : pid;
+                return handle;
+            }
+        }
+
+        private static ScanResult ScanRegions(int budgetMs, ScanChunk chunk)
+        {
+            var outcome = new ScanResult();
+            var h = EnsureHandle();
+            if (h == IntPtr.Zero)
+            {
+                return outcome;
+            }
+
+            var results = new List<IntPtr>();
+            var total = new long[1];
+            var started = Environment.TickCount64;
+            var buffer = new byte[1 << 20];
+            var address = IntPtr.Zero;
+
+            while (VirtualQueryEx(h, address, out var info, (IntPtr)Marshal.SizeOf<MemoryBasicInformation>()) != IntPtr.Zero)
+            {
+                var regionSize = (long)info.RegionSize;
+                if (regionSize <= 0)
+                {
+                    break;
+                }
+
+                var next = (IntPtr)((long)info.BaseAddress + regionSize);
+                if ((long)next <= (long)address)
+                {
+                    break;
+                }
+
+                address = next;
+
+                if (info.State != MemCommit || (info.Type & MemPrivate) == 0 || !IsReadWrite(info.Protect))
+                {
+                    continue;
+                }
+
+                var offset = 0L;
+                while (offset < regionSize)
+                {
+                    var toRead = (int)Math.Min(buffer.Length, regionSize - offset);
+                    var regionBase = (IntPtr)((long)info.BaseAddress + offset);
+                    if (NativeWrapper.ReadProcessMemoryArray(h, regionBase, buffer, out var read) && read > 0)
+                    {
+                        chunk(regionBase, buffer, (int)Math.Min((long)read, toRead), results, total);
+                    }
+
+                    offset += toRead;
+                }
+
+                if (Environment.TickCount64 - started > budgetMs)
+                {
+                    outcome.TimedOut = true;
+                    break;
+                }
+            }
+
+            outcome.Addresses = results;
+            outcome.TotalMatches = total[0];
+            return outcome;
+        }
+
+        private static bool IsReadWrite(uint protect)
+        {
+            const uint PageNoAccess = 0x01;
+            const uint PageReadWrite = 0x04;
+            const uint PageWriteCopy = 0x08;
+            const uint PageExecuteReadWrite = 0x40;
+            const uint PageExecuteWriteCopy = 0x80;
+            const uint PageGuard = 0x100;
+
+            if ((protect & PageGuard) != 0 || (protect & PageNoAccess) != 0)
+            {
+                return false;
+            }
+
+            var baseProtect = protect & 0xFF;
+            return baseProtect == PageReadWrite || baseProtect == PageWriteCopy ||
+                   baseProtect == PageExecuteReadWrite || baseProtect == PageExecuteWriteCopy;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr VirtualQueryEx(IntPtr hProcess, IntPtr lpAddress, out MemoryBasicInformation lpBuffer, IntPtr dwLength);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MemoryBasicInformation
+        {
+            public IntPtr BaseAddress;
+            public IntPtr AllocationBase;
+            public uint AllocationProtect;
+            public int Alignment1;
+            public IntPtr RegionSize;
+            public uint State;
+            public uint Protect;
+            public uint Type;
+            public int Alignment2;
+        }
+
+        /// <summary>Result of a heap scan.</summary>
+        internal sealed class ScanResult
+        {
+            public List<IntPtr> Addresses { get; set; } = new();
+
+            public long TotalMatches { get; set; }
+
+            public bool TimedOut { get; set; }
+        }
+    }
+}

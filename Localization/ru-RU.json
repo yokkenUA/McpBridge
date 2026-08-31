@@ -1,0 +1,10 @@
+{
+  "plugin.description": "MCP-эндпоинт только на чтение (loopback): живое состояние игры через офсеты самого GameHelper.",
+  "mcpbridge.blurb": "MCP-эндпоинт только на чтение, слушает loopback. Тулы используют офсеты самого GameHelper, поэтому переживают патчи игры вместе с ним.",
+  "mcpbridge.start": "Запустить",
+  "mcpbridge.stop": "Остановить",
+  "mcpbridge.port": "Порт",
+  "mcpbridge.autostart": "Запускать автоматически",
+  "mcpbridge.budget": "Бюджет кадра (мс)",
+  "mcpbridge.log": "Лог"
+}

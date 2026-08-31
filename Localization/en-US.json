@@ -1,0 +1,10 @@
+{
+  "plugin.description": "Read-only MCP endpoint over loopback: query live game state through GameHelper's own offsets.",
+  "mcpbridge.blurb": "Read-only MCP endpoint over loopback. Tools reuse GameHelper's own offsets, so they keep working across game patches as long as GameHelper does.",
+  "mcpbridge.start": "Start",
+  "mcpbridge.stop": "Stop",
+  "mcpbridge.port": "Port",
+  "mcpbridge.autostart": "Start automatically",
+  "mcpbridge.budget": "Frame budget (ms)",
+  "mcpbridge.log": "Log"
+}
