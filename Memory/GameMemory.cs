@@ -329,12 +329,30 @@ namespace McpBridge.Memory
                 }
 
                 outcome.RegionsScanned++;
-                outcome.BytesScanned += regionSize;
 
-                var offset = 0L;
-                while (offset < regionSize)
+                // Clip to the requested window: a region that merely overlaps it must not be
+                // scanned in full, or hits are reported outside the range the caller asked for.
+                var scanFrom = 0L;
+                var scanTo = regionSize;
+                if (rangeStart > 0)
                 {
-                    var toRead = (int)Math.Min(buffer.Length, regionSize - offset);
+                    scanFrom = Math.Max(0, rangeStart - (long)info.BaseAddress);
+                }
+
+                if (hasEnd)
+                {
+                    scanTo = Math.Min(regionSize, rangeEnd - (long)info.BaseAddress + 1);
+                }
+
+                if (scanFrom >= scanTo)
+                {
+                    continue;
+                }
+
+                var offset = scanFrom;
+                while (offset < scanTo)
+                {
+                    var toRead = (int)Math.Min(buffer.Length, scanTo - offset);
                     var regionBase = (IntPtr)((long)info.BaseAddress + offset);
 
                     // ReadProcessMemory fails outright when the requested range runs past the
@@ -347,6 +365,7 @@ namespace McpBridge.Memory
                     }
 
                     offset += toRead;
+                    outcome.BytesScanned += toRead;
                 }
 
                 if (Environment.TickCount64 - started > budgetMs)
