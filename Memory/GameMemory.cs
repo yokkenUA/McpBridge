@@ -306,10 +306,13 @@ namespace McpBridge.Memory
 
                 address = next;
 
-                if (info.State != MemCommit || (info.Type & MemPrivate) == 0 || !IsReadWrite(info.Protect))
+                if (info.State != MemCommit || (info.Type & MemPrivate) == 0 || !IsReadable(info.Protect))
                 {
                     continue;
                 }
+
+                outcome.RegionsScanned++;
+                outcome.BytesScanned += regionSize;
 
                 var offset = 0L;
                 while (offset < regionSize)
@@ -341,11 +344,13 @@ namespace McpBridge.Memory
             return outcome;
         }
 
-        private static bool IsReadWrite(uint protect)
+        private static bool IsReadable(uint protect)
         {
             const uint PageNoAccess = 0x01;
+            const uint PageReadOnly = 0x02;
             const uint PageReadWrite = 0x04;
             const uint PageWriteCopy = 0x08;
+            const uint PageExecuteRead = 0x20;
             const uint PageExecuteReadWrite = 0x40;
             const uint PageExecuteWriteCopy = 0x80;
             const uint PageGuard = 0x100;
@@ -355,8 +360,11 @@ namespace McpBridge.Memory
                 return false;
             }
 
+            // Anything readable counts: read-only and copy-on-write pages hold plenty of the
+            // strings and tables worth finding, and excluding them silently halves the search.
             var baseProtect = protect & 0xFF;
-            return baseProtect == PageReadWrite || baseProtect == PageWriteCopy ||
+            return baseProtect == PageReadOnly || baseProtect == PageReadWrite ||
+                   baseProtect == PageWriteCopy || baseProtect == PageExecuteRead ||
                    baseProtect == PageExecuteReadWrite || baseProtect == PageExecuteWriteCopy;
         }
 
@@ -388,6 +396,10 @@ namespace McpBridge.Memory
             public long TotalMatches { get; set; }
 
             public bool TimedOut { get; set; }
+
+            public long RegionsScanned { get; set; }
+
+            public long BytesScanned { get; set; }
         }
     }
 }

@@ -20,7 +20,7 @@ namespace McpBridge.Mcp
     /// </summary>
     internal sealed class ToolCatalog
     {
-        private const int DefaultScanBudgetMs = 8000;
+        private const int DefaultScanBudgetMs = 25000;
 
         private readonly FrameDispatcher dispatcher;
         private readonly List<ToolDefinition> tools = new();
@@ -55,6 +55,15 @@ namespace McpBridge.Mcp
             type = "object",
             properties,
             required,
+        };
+
+        private static object ScanPayload(Memory.GameMemory.ScanResult result) => new
+        {
+            total = result.TotalMatches,
+            timedOut = result.TimedOut,
+            regionsScanned = result.RegionsScanned,
+            bytesScanned = result.BytesScanned,
+            addresses = result.Addresses.Select(Hex).ToList(),
         };
 
         private static string Hex(IntPtr value) => "0x" + ((ulong)value).ToString("X", CultureInfo.InvariantCulture);
@@ -190,6 +199,7 @@ namespace McpBridge.Mcp
                     {
                         address = new { type = "string", description = "Target address." },
                         maxResults = new { type = "integer", description = "Max addresses returned (default 200)." },
+                        budgetMs = new { type = "integer", description = "Scan time budget in ms (default 25000, max 120000)." },
                     },
                     "address"),
                 false,
@@ -198,13 +208,8 @@ namespace McpBridge.Mcp
                     var result = GameMemory.FindPointersTo(
                         ParseAddress(args, "address"),
                         Math.Clamp(ParseInt(args, "maxResults", 200), 1, 2000),
-                        DefaultScanBudgetMs);
-                    return new
-                    {
-                        total = result.TotalMatches,
-                        timedOut = result.TimedOut,
-                        addresses = result.Addresses.Select(Hex).ToList(),
-                    };
+                        Math.Clamp(ParseInt(args, "budgetMs", DefaultScanBudgetMs), 1000, 120000));
+                    return ScanPayload(result);
                 }));
 
             this.tools.Add(new ToolDefinition(
@@ -215,6 +220,7 @@ namespace McpBridge.Mcp
                     {
                         text = new { type = "string", description = "Text to look for." },
                         maxResults = new { type = "integer", description = "Max addresses returned (default 200)." },
+                        budgetMs = new { type = "integer", description = "Scan time budget in ms (default 25000, max 120000)." },
                     },
                     "text"),
                 false,
@@ -223,13 +229,8 @@ namespace McpBridge.Mcp
                     var result = GameMemory.FindString(
                         ParseString(args, "text", string.Empty),
                         Math.Clamp(ParseInt(args, "maxResults", 200), 1, 2000),
-                        DefaultScanBudgetMs);
-                    return new
-                    {
-                        total = result.TotalMatches,
-                        timedOut = result.TimedOut,
-                        addresses = result.Addresses.Select(Hex).ToList(),
-                    };
+                        Math.Clamp(ParseInt(args, "budgetMs", DefaultScanBudgetMs), 1000, 120000));
+                    return ScanPayload(result);
                 }));
         }
 
