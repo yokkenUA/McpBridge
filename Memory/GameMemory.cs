@@ -180,29 +180,31 @@ namespace McpBridge.Memory
                 budgetMs,
                 (regionBase, buffer, read, results, total) =>
                 {
-                    var limit = read - needle.Length;
-                    for (var i = 0; i <= limit; i += 2)
+                    // Vectorised search: comparing byte-by-byte at every even offset is far too
+                    // slow to cross a multi-gigabyte address space within any sane budget.
+                    var haystack = buffer.AsSpan(0, read);
+                    var position = 0;
+                    while (position <= read - needle.Length)
                     {
-                        var match = true;
-                        for (var j = 0; j < needle.Length; j++)
+                        var found = haystack.Slice(position).IndexOf(needle.AsSpan());
+                        if (found < 0)
                         {
-                            if (buffer[i + j] != needle[j])
+                            break;
+                        }
+
+                        var at = position + found;
+
+                        // UTF-16 payloads are 2-byte aligned; region bases are page aligned.
+                        if ((at & 1) == 0)
+                        {
+                            total[0]++;
+                            if (results.Count < maxResults)
                             {
-                                match = false;
-                                break;
+                                results.Add(regionBase + at);
                             }
                         }
 
-                        if (!match)
-                        {
-                            continue;
-                        }
-
-                        total[0]++;
-                        if (results.Count < maxResults)
-                        {
-                            results.Add(regionBase + i);
-                        }
+                        position = at + 2;
                     }
                 });
         }
