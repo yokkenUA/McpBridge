@@ -20,7 +20,10 @@ namespace McpBridge.Mcp
     /// </summary>
     internal sealed class ToolCatalog
     {
-        private const int DefaultScanBudgetMs = 25000;
+        // A full walk of the game's committed private memory (~12 GB) takes ~40 s: reading another
+        // process caps out around 200-300 MB/s. A shorter default silently truncates the scan,
+        // which reads exactly like "not found".
+        private const int DefaultScanBudgetMs = 45000;
 
         private readonly FrameDispatcher dispatcher;
         private readonly List<ToolDefinition> tools = new();
@@ -199,7 +202,7 @@ namespace McpBridge.Mcp
                     {
                         address = new { type = "string", description = "Target address." },
                         maxResults = new { type = "integer", description = "Max addresses returned (default 200)." },
-                        budgetMs = new { type = "integer", description = "Scan time budget in ms (default 25000, max 120000)." },
+                        budgetMs = new { type = "integer", description = "Scan time budget in ms (default 45000, max 120000)." },
                     },
                     "address"),
                 false,
@@ -220,7 +223,7 @@ namespace McpBridge.Mcp
                     {
                         text = new { type = "string", description = "Text to look for." },
                         maxResults = new { type = "integer", description = "Max addresses returned (default 200)." },
-                        budgetMs = new { type = "integer", description = "Scan time budget in ms (default 25000, max 120000)." },
+                        budgetMs = new { type = "integer", description = "Scan time budget in ms (default 45000, max 120000)." },
                     },
                     "text"),
                 false,

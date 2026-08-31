@@ -20,8 +20,24 @@ OffsetHelper) — and inherits the elevation GameHelper needs to attach.
 | `read_bytes_at` | no | hex dump (16/row + ASCII gutter), max 4096 bytes |
 | `read_w_string` | no | MSVC `std::wstring` incl. small-string optimisation |
 | `read_string` | no | null-terminated buffer, `utf16` or `utf8` |
-| `find_ptr_to` | no | pointer back-search over committed private RW memory |
+| `find_ptr_to` | no | pointer back-search over committed private memory |
 | `find_string` | no | UTF-16 substring scan over the same regions |
+
+Both scans take `budgetMs` (default 45 s) and report `regionsScanned` / `bytesScanned` alongside
+`timedOut`, so a truncated walk is visible instead of looking like a clean miss.
+
+### Scanning gotchas (learned the hard way)
+
+- `VirtualQueryEx` needs **`PROCESS_QUERY_INFORMATION`** (or the LIMITED variant). A handle with
+  only `PROCESS_VM_READ` reads memory fine but fails every region query — the walk then covers zero
+  regions and returns "0 matches", which is indistinguishable from a real miss. The first failed
+  query now throws instead.
+- `ReadProcessMemory` reads **exactly** the requested length: passing a shared 1 MB buffer fails
+  outright on any smaller region. Chunks use exactly-sized buffers.
+- Accept **any readable** protection, not just read-write: read-only and untouched copy-on-write
+  pages hold plenty of the strings worth finding.
+- Reading another process caps out near 200-300 MB/s, so a full ~12 GB walk needs ~40 s. Matching
+  must be vectorised (`Span.IndexOf`); a naive per-offset compare cannot finish in any usable budget.
 
 Planned: entities/components, stats, UI-tree and Atlas tools on top of GameHelper's parsed objects
 (Phase 2), then in-process extras — highlighting an address/element in the overlay, waiting on game
