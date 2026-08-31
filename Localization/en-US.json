@@ -6,5 +6,6 @@
   "mcpbridge.port": "Port",
   "mcpbridge.autostart": "Start automatically",
   "mcpbridge.budget": "Frame budget (ms)",
-  "mcpbridge.log": "Log"
+  "mcpbridge.log": "Log",
+  "mcpbridge.clearmarkers": "Clear markers"
 }

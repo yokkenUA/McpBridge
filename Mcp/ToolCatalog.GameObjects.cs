@@ -90,7 +90,8 @@ namespace McpBridge.Mcp
                     contentFilter = new { type = "string", description = "Case-insensitive substring of a content/badge/effect name." },
                     nearGrid = new { type = "array", items = new { type = "integer" }, description = "[x,y] to search around." },
                     radius = new { type = "integer", description = "Grid radius used with nearGrid (default 10)." },
-                    maxResults = new { type = "integer", description = "Cap on returned nodes (default 50)." },
+                    maxResults = new { type = "integer", description = "Cap on returned nodes (default 50, max 500)." },
+                    offset = new { type = "integer", description = "Skip this many matches — page through a filter that matches more than maxResults." },
                 }),
                 true,
                 args => this.AtlasNodes(args)));
@@ -108,7 +109,7 @@ namespace McpBridge.Mcp
                 args => this.AtlasNode(args)));
         }
 
-        private static UiElementBase CreateElement(IntPtr address)
+        internal static UiElementBase CreateElement(IntPtr address)
         {
             if (address == IntPtr.Zero)
             {
@@ -355,6 +356,52 @@ namespace McpBridge.Mcp
             return payload;
         }
 
+        /// <summary>Resolves a named UI root (shared by ui_element and the live watchers).</summary>
+        internal UiElementBase NamedRoot(string rootName)
+        {
+            var ui = Core.States.InGameStateObject.GameUi;
+            return rootName.ToLowerInvariant() switch
+            {
+                "gameui" => CreateElement(ui.Address),
+                "atlas" => ui.Atlas,
+                "atlasskillspanel" => ui.AtlasSkillsPanel,
+                "worldmappanel" => ui.WorldMapPanel,
+                "largemap" => ui.LargeMap,
+                "minimap" => ui.MiniMap,
+                "leftpanel" => ui.LeftPanel,
+                "rightpanel" => ui.RightPanel,
+                "currencyexchangepanel" => ui.CurrencyExchangePanel,
+                "templeconsole" => ui.TempleConsole,
+                "chatparent" => ui.ChatParent,
+                "act1" => ui.Act1,
+                "act2" => ui.Act2,
+                "act3" => ui.Act3,
+                "act4" => ui.Act4,
+                "interlude" => ui.Interlude,
+                _ => throw new InvalidOperationException($"unknown root '{rootName}' — call ui_roots for the list"),
+            };
+        }
+
+        /// <summary>Finds one Atlas node by index or grid (shared by atlas_node and highlight).</summary>
+        internal static AtlasMapNode ResolveAtlasNode(int index, int[] grid)
+        {
+            var nodes = Core.States.InGameStateObject.GameUi.AtlasMaps;
+            if (nodes == null || nodes.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    "GameHelper has no Atlas nodes cached — open the Atlas (WORLD) panel and retry");
+            }
+
+            if (grid != null && grid.Length == 2)
+            {
+                return nodes.FirstOrDefault(n => n.GridPosition.X == grid[0] && n.GridPosition.Y == grid[1])
+                       ?? throw new InvalidOperationException($"no node at grid {grid[0]},{grid[1]}");
+            }
+
+            return nodes.FirstOrDefault(n => n.Index == index)
+                   ?? throw new InvalidOperationException($"no node with index {index}");
+        }
+
         private object Entities(JsonElement args)
         {
             var area = Core.States.InGameStateObject.CurrentAreaInstance;
@@ -499,28 +546,7 @@ namespace McpBridge.Mcp
             }
             else
             {
-                var rootName = ParseString(args, "root", "gameUi");
-                var ui = Core.States.InGameStateObject.GameUi;
-                element = rootName.ToLowerInvariant() switch
-                {
-                    "gameui" => CreateElement(ui.Address),
-                    "atlas" => ui.Atlas,
-                    "atlasskillspanel" => ui.AtlasSkillsPanel,
-                    "worldmappanel" => ui.WorldMapPanel,
-                    "largemap" => ui.LargeMap,
-                    "minimap" => ui.MiniMap,
-                    "leftpanel" => ui.LeftPanel,
-                    "rightpanel" => ui.RightPanel,
-                    "currencyexchangepanel" => ui.CurrencyExchangePanel,
-                    "templeconsole" => ui.TempleConsole,
-                    "chatparent" => ui.ChatParent,
-                    "act1" => ui.Act1,
-                    "act2" => ui.Act2,
-                    "act3" => ui.Act3,
-                    "act4" => ui.Act4,
-                    "interlude" => ui.Interlude,
-                    _ => throw new InvalidOperationException($"unknown root '{rootName}' — call ui_roots for the list"),
-                };
+                element = this.NamedRoot(ParseString(args, "root", "gameUi"));
             }
 
             if (element == null || element.Address == IntPtr.Zero)
@@ -608,41 +634,33 @@ namespace McpBridge.Mcp
                 return true;
             }).ToList();
 
+            var offset = Math.Max(0, ParseInt(args, "offset", 0));
+            var page = matched.Skip(offset).Take(maxResults).ToList();
+
             return new
             {
                 total = nodes.Count,
                 matched = matched.Count,
-                returned = Math.Min(matched.Count, maxResults),
-                nodes = matched.Take(maxResults).Select(n => DescribeAtlasNode(n, false)).ToList(),
+                offset,
+                returned = page.Count,
+                hasMore = offset + page.Count < matched.Count,
+                nodes = page.Select(n => DescribeAtlasNode(n, false)).ToList(),
             };
         }
 
         private object AtlasNode(JsonElement args)
         {
-            var nodes = Core.States.InGameStateObject.GameUi.AtlasMaps;
-            if (nodes == null || nodes.Count == 0)
-            {
-                throw new InvalidOperationException(
-                    "GameHelper has no Atlas nodes cached — open the Atlas (WORLD) panel and retry");
-            }
-
+            int[] grid = null;
             if (args.TryGetProperty("grid", out var gridElement) && gridElement.ValueKind == JsonValueKind.Array)
             {
-                var coords = gridElement.EnumerateArray().Select(v => v.GetInt32()).ToArray();
-                if (coords.Length != 2)
+                grid = gridElement.EnumerateArray().Select(v => v.GetInt32()).ToArray();
+                if (grid.Length != 2)
                 {
                     throw new InvalidOperationException("'grid' must be [x,y]");
                 }
-
-                var byGrid = nodes.FirstOrDefault(n => n.GridPosition.X == coords[0] && n.GridPosition.Y == coords[1])
-                             ?? throw new InvalidOperationException($"no node at grid {coords[0]},{coords[1]}");
-                return DescribeAtlasNode(byGrid, true);
             }
 
-            var index = ParseInt(args, "index", -1);
-            var byIndex = nodes.FirstOrDefault(n => n.Index == index)
-                          ?? throw new InvalidOperationException($"no node with index {index}");
-            return DescribeAtlasNode(byIndex, true);
+            return DescribeAtlasNode(ResolveAtlasNode(ParseInt(args, "index", -1), grid), true);
         }
 
         /// <summary>Minimal float triple so the helpers do not depend on GameOffsets types.</summary>

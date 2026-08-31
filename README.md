@@ -25,7 +25,12 @@ entity / UI / Atlas surface.
 | `find_string` | no | UTF-16 substring scan over the same regions |
 
 Both scans take `budgetMs` (default 45 s) and report `regionsScanned` / `bytesScanned` alongside
-`timedOut`, so a truncated walk is visible instead of looking like a clean miss.
+`timedOut`, so a truncated walk is visible instead of looking like a clean miss. They also take a
+window — `startAddress`/`endAddress`, or `nearAddress` + `windowMb` — which turns a ~40 s full walk
+into a targeted scan that finishes well inside a client timeout.
+
+`atlas_nodes` pages: `offset` plus `hasMore` in the reply (a loaded atlas can hold ~1000 nodes and one
+call returns at most 500).
 
 ### Scanning gotchas (learned the hard way)
 
@@ -62,8 +67,25 @@ brittle points worth knowing about:
 UI leaf text uses the `+0x4C0` heuristic — the one offset the bridge still owns — and is reported
 as best-effort (`null` when it does not resolve).
 
-Planned (Phase 3): in-process extras that only make sense inside GameHelper — highlighting an
-address/element in the overlay, waiting on game events, and reading other plugins' resolved state.
+### Phase 3 — things only an in-process bridge can do
+
+| Tool | Game thread | What it does |
+|---|---|---|
+| `highlight` | yes | outlines a UI element (address), an Atlas node (index/grid) or an entity (id) on the game overlay, with a label, colour and self-expiry |
+| `highlight_clear` | no | removes every marker |
+| `wait_for` | no | blocks until `areaChange`, `uiVisible` (named root), `atlasReady`, or `valueChanged` (address+type) — instead of polling |
+| `plugins` | yes | which plugins GameHelper has loaded and which are enabled |
+| `plugin_state` | yes | another plugin's live settings/state, flattened to primitives |
+
+Markers and watchers are driven from `DrawUI`: `LiveOverlay.Tick()` evaluates pending `wait_for`
+predicates on the render thread, `Draw()` paints markers on the background draw list. Entity markers
+re-project every frame through `WorldData.WorldToScreen`, so they track a moving target.
+
+`wait_for` holds an HTTP worker (not the game thread) for up to `timeoutMs`. MCP clients usually give
+up around 60 s, so keep `timeoutMs` under that when calling as a tool, or POST directly for longer waits.
+
+`plugins`/`plugin_state` reach `PManager` reflectively (it is `internal`), which is the third internal
+API the bridge depends on — see the brittle-points list above.
 
 ## Design notes
 

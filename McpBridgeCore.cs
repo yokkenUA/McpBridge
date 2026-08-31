@@ -23,6 +23,7 @@ namespace McpBridge
 
         private readonly List<string> log = new();
         private readonly FrameDispatcher dispatcher = new();
+        private readonly LiveOverlay overlay = new();
         private McpHttpServer server;
         private ToolCatalog catalog;
 
@@ -42,7 +43,7 @@ namespace McpBridge
                 }
             }
 
-            this.catalog = new ToolCatalog(this.dispatcher);
+            this.catalog = new ToolCatalog(this.dispatcher, this.overlay);
             this.server = new McpHttpServer(this.catalog, this.Log);
 
             if (this.Settings.AutoStart)
@@ -57,6 +58,7 @@ namespace McpBridge
             this.server?.Stop();
             this.server = null;
             this.dispatcher.CancelAll();
+            this.overlay.Clear();
             GameMemory.Reset();
             this.Log("stopped");
         }
@@ -78,6 +80,10 @@ namespace McpBridge
         {
             // Serve requests that need consistent access to GameHelper's parsed state.
             this.dispatcher.Pump(Math.Clamp(this.Settings.FrameBudgetMs, 1, 50));
+
+            // Live extras: evaluate pending wait_for conditions, then draw any markers.
+            this.overlay.Tick();
+            this.overlay.Draw();
         }
 
         /// <inheritdoc/>
@@ -134,6 +140,11 @@ namespace McpBridge
 
             ImGui.Separator();
             ImGui.Text($"attached: {GameMemory.Attached}   pid: {GameMemory.Pid}   calls served: {this.server?.RequestsServed ?? 0}");
+            ImGui.Text($"markers drawn: {this.overlay.MarkerCount}   pending waits: {this.overlay.WatcherCount}");
+            if (this.overlay.MarkerCount > 0 && ImGui.Button(this.PluginText.Label("mcpbridge.clearmarkers", "Clear markers", "mcpbridge-clear")))
+            {
+                this.overlay.Clear();
+            }
 
             if (ImGui.CollapsingHeader(this.PluginText.Title("mcpbridge.log", "Log", "mcpbridge-log")))
             {

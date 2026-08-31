@@ -6,5 +6,6 @@
   "mcpbridge.port": "Порт",
   "mcpbridge.autostart": "Запускать автоматически",
   "mcpbridge.budget": "Бюджет кадра (мс)",
-  "mcpbridge.log": "Лог"
+  "mcpbridge.log": "Лог",
+  "mcpbridge.clearmarkers": "Убрать маркеры"
 }

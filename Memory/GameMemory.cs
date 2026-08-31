@@ -144,11 +144,13 @@ namespace McpBridge.Memory
         }
 
         /// <summary>Pointer back-search: 8-byte-aligned fields equal to the target address.</summary>
-        public static ScanResult FindPointersTo(IntPtr target, int maxResults, int budgetMs)
+        public static ScanResult FindPointersTo(IntPtr target, int maxResults, int budgetMs, long rangeStart = 0, long rangeEnd = 0)
         {
             var value = (long)target;
             return ScanRegions(
                 budgetMs,
+                rangeStart,
+                rangeEnd,
                 (regionBase, buffer, read, results, total) =>
                 {
                     for (var i = 0; i + 8 <= read; i += 8)
@@ -168,7 +170,7 @@ namespace McpBridge.Memory
         }
 
         /// <summary>Heap scan for a UTF-16 substring.</summary>
-        public static ScanResult FindString(string text, int maxResults, int budgetMs)
+        public static ScanResult FindString(string text, int maxResults, int budgetMs, long rangeStart = 0, long rangeEnd = 0)
         {
             var needle = Encoding.Unicode.GetBytes(text);
             if (needle.Length == 0)
@@ -178,6 +180,8 @@ namespace McpBridge.Memory
 
             return ScanRegions(
                 budgetMs,
+                rangeStart,
+                rangeEnd,
                 (regionBase, buffer, read, results, total) =>
                 {
                     // Vectorised search: comparing byte-by-byte at every even offset is far too
@@ -260,7 +264,7 @@ namespace McpBridge.Memory
             }
         }
 
-        private static ScanResult ScanRegions(int budgetMs, ScanChunk chunk)
+        private static ScanResult ScanRegions(int budgetMs, long rangeStart, long rangeEnd, ScanChunk chunk)
         {
             var outcome = new ScanResult();
             var h = EnsureHandle();
@@ -273,8 +277,9 @@ namespace McpBridge.Memory
             var total = new long[1];
             var started = Environment.TickCount64;
             var buffer = new byte[1 << 20];
-            var address = IntPtr.Zero;
+            var address = (IntPtr)Math.Max(0, rangeStart);
             var firstQuery = true;
+            var hasEnd = rangeEnd > 0;
 
             while (true)
             {
@@ -307,6 +312,16 @@ namespace McpBridge.Memory
                 }
 
                 address = next;
+
+                if (hasEnd && (long)info.BaseAddress > rangeEnd)
+                {
+                    break;
+                }
+
+                if (hasEnd && (long)info.BaseAddress + regionSize < rangeStart)
+                {
+                    continue;
+                }
 
                 if (info.State != MemCommit || (info.Type & MemPrivate) == 0 || !IsReadable(info.Protect))
                 {

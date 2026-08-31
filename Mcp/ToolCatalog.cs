@@ -26,13 +26,16 @@ namespace McpBridge.Mcp
         private const int DefaultScanBudgetMs = 45000;
 
         private readonly FrameDispatcher dispatcher;
+        private readonly LiveOverlay overlay;
         private readonly List<ToolDefinition> tools = new();
 
-        public ToolCatalog(FrameDispatcher dispatcher)
+        public ToolCatalog(FrameDispatcher dispatcher, LiveOverlay overlay)
         {
             this.dispatcher = dispatcher;
+            this.overlay = overlay;
             this.Register();
             this.RegisterGameObjects();
+            this.RegisterLive();
         }
 
         /// <summary>Gets the tool list in MCP <c>tools/list</c> shape.</summary>
@@ -61,14 +64,43 @@ namespace McpBridge.Mcp
             required,
         };
 
-        private static object ScanPayload(Memory.GameMemory.ScanResult result) => new
+        private static object ScanPayload(Memory.GameMemory.ScanResult result, long from = 0, long to = 0) => new
         {
             total = result.TotalMatches,
             timedOut = result.TimedOut,
             regionsScanned = result.RegionsScanned,
             bytesScanned = result.BytesScanned,
+            range = to > 0 ? $"{Hex((ulong)from)}..{Hex((ulong)to)}" : "whole address space",
             addresses = result.Addresses.Select(Hex).ToList(),
         };
+
+        /// <summary>
+        ///     Resolves the optional scan window. A full walk costs ~40 s; when the interesting
+        ///     region is already known, bounding it keeps the call well inside a client timeout.
+        /// </summary>
+        private static (long From, long To) ParseRange(JsonElement args)
+        {
+            if (args.TryGetProperty("nearAddress", out var near) && near.ValueKind != JsonValueKind.Null)
+            {
+                var centre = (long)ParseAddress(args, "nearAddress");
+                var window = (long)Math.Clamp(ParseInt(args, "windowMb", 64), 1, 4096) * 1024 * 1024;
+                return (Math.Max(0, centre - window), centre + window);
+            }
+
+            long from = 0;
+            long to = 0;
+            if (args.TryGetProperty("startAddress", out var s) && s.ValueKind != JsonValueKind.Null)
+            {
+                from = (long)ParseAddress(args, "startAddress");
+            }
+
+            if (args.TryGetProperty("endAddress", out var e) && e.ValueKind != JsonValueKind.Null)
+            {
+                to = (long)ParseAddress(args, "endAddress");
+            }
+
+            return (from, to);
+        }
 
         private static string Hex(IntPtr value) => "0x" + ((ulong)value).ToString("X", CultureInfo.InvariantCulture);
 
@@ -220,16 +252,23 @@ namespace McpBridge.Mcp
                         address = new { type = "string", description = "Target address." },
                         maxResults = new { type = "integer", description = "Max addresses returned (default 200)." },
                         budgetMs = new { type = "integer", description = "Scan time budget in ms (default 45000, max 120000)." },
+                        startAddress = new { type = "string", description = "Lower bound of the scan; with endAddress this turns a full walk into a targeted one." },
+                        endAddress = new { type = "string", description = "Upper bound of the scan." },
+                        nearAddress = new { type = "string", description = "Scan only around this address (see windowMb)." },
+                        windowMb = new { type = "integer", description = "Half-width in MB around nearAddress (default 64)." },
                     },
                     "address"),
                 false,
                 args =>
                 {
+                    var (from, to) = ParseRange(args);
                     var result = GameMemory.FindPointersTo(
                         ParseAddress(args, "address"),
                         Math.Clamp(ParseInt(args, "maxResults", 200), 1, 2000),
-                        Math.Clamp(ParseInt(args, "budgetMs", DefaultScanBudgetMs), 1000, 120000));
-                    return ScanPayload(result);
+                        Math.Clamp(ParseInt(args, "budgetMs", DefaultScanBudgetMs), 1000, 120000),
+                        from,
+                        to);
+                    return ScanPayload(result, from, to);
                 }));
 
             this.tools.Add(new ToolDefinition(
@@ -241,16 +280,23 @@ namespace McpBridge.Mcp
                         text = new { type = "string", description = "Text to look for." },
                         maxResults = new { type = "integer", description = "Max addresses returned (default 200)." },
                         budgetMs = new { type = "integer", description = "Scan time budget in ms (default 45000, max 120000)." },
+                        startAddress = new { type = "string", description = "Lower bound of the scan; with endAddress this turns a full walk into a targeted one." },
+                        endAddress = new { type = "string", description = "Upper bound of the scan." },
+                        nearAddress = new { type = "string", description = "Scan only around this address (see windowMb)." },
+                        windowMb = new { type = "integer", description = "Half-width in MB around nearAddress (default 64)." },
                     },
                     "text"),
                 false,
                 args =>
                 {
+                    var (from, to) = ParseRange(args);
                     var result = GameMemory.FindString(
                         ParseString(args, "text", string.Empty),
                         Math.Clamp(ParseInt(args, "maxResults", 200), 1, 2000),
-                        Math.Clamp(ParseInt(args, "budgetMs", DefaultScanBudgetMs), 1000, 120000));
-                    return ScanPayload(result);
+                        Math.Clamp(ParseInt(args, "budgetMs", DefaultScanBudgetMs), 1000, 120000),
+                        from,
+                        to);
+                    return ScanPayload(result, from, to);
                 }));
         }
 
