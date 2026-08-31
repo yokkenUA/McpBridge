@@ -288,9 +288,14 @@ namespace McpBridge.Memory
                 {
                     var toRead = (int)Math.Min(buffer.Length, regionSize - offset);
                     var regionBase = (IntPtr)((long)info.BaseAddress + offset);
-                    if (NativeWrapper.ReadProcessMemoryArray(h, regionBase, buffer, out var read) && read > 0)
+
+                    // ReadProcessMemory fails outright when the requested range runs past the
+                    // region, so the tail chunk (and every region below the buffer size) needs a
+                    // buffer of exactly the right length.
+                    var target = toRead == buffer.Length ? buffer : new byte[toRead];
+                    if (NativeWrapper.ReadProcessMemoryArray(h, regionBase, target, out var read) && read > 0)
                     {
-                        chunk(regionBase, buffer, (int)Math.Min((long)read, toRead), results, total);
+                        chunk(regionBase, target, (int)Math.Min((long)read, toRead), results, total);
                     }
 
                     offset += toRead;
