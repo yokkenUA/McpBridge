@@ -18,7 +18,7 @@ namespace McpBridge.Mcp
     ///     The tool surface exposed over MCP. Phase 1: process/state introspection that reuses
     ///     GameHelper's maintained offsets, plus the raw read primitives needed for RE work.
     /// </summary>
-    internal sealed class ToolCatalog
+    internal sealed partial class ToolCatalog
     {
         // A full walk of the game's committed private memory (~12 GB) takes ~40 s: reading another
         // process caps out around 200-300 MB/s. A shorter default silently truncates the scan,
@@ -32,6 +32,7 @@ namespace McpBridge.Mcp
         {
             this.dispatcher = dispatcher;
             this.Register();
+            this.RegisterGameObjects();
         }
 
         /// <summary>Gets the tool list in MCP <c>tools/list</c> shape.</summary>
@@ -107,6 +108,22 @@ namespace McpBridge.Mcp
             return element.ValueKind == JsonValueKind.String
                 ? int.Parse(element.GetString(), CultureInfo.InvariantCulture)
                 : element.GetInt32();
+        }
+
+        private static bool ParseBool(JsonElement args, string name, bool fallback)
+        {
+            if (!args.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null)
+            {
+                return fallback;
+            }
+
+            return element.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.String => bool.TryParse(element.GetString(), out var parsed) ? parsed : fallback,
+                _ => fallback,
+            };
         }
 
         private static string ParseString(JsonElement args, string name, string fallback)
