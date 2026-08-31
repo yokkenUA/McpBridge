@@ -21,6 +21,9 @@ namespace McpBridge.Memory
     {
         private const uint MemCommit = 0x1000;
         private const uint MemPrivate = 0x20000;
+        private const uint ProcessQueryInformation = 0x0400;
+        private const uint ProcessVmRead = 0x0010;
+        private const uint ProcessQueryLimitedInformation = 0x1000;
 
         private static readonly object Sync = new();
         private static IntPtr handle = IntPtr.Zero;
@@ -241,7 +244,15 @@ namespace McpBridge.Memory
                     handle = IntPtr.Zero;
                 }
 
-                handle = NativeWrapper.OpenProcess(ProcessAccessFlags.VirtualMemoryRead, (int)pid);
+                // PROCESS_VM_READ alone is enough for ReadProcessMemory but NOT for VirtualQueryEx,
+                // which also needs PROCESS_QUERY_INFORMATION — without it every heap scan walks
+                // zero regions and looks like "no matches".
+                handle = OpenProcess(ProcessVmRead | ProcessQueryInformation, false, (int)pid);
+                if (handle == IntPtr.Zero)
+                {
+                    handle = OpenProcess(ProcessVmRead | ProcessQueryLimitedInformation, false, (int)pid);
+                }
+
                 handlePid = handle == IntPtr.Zero ? 0 : pid;
                 return handle;
             }
@@ -261,9 +272,26 @@ namespace McpBridge.Memory
             var started = Environment.TickCount64;
             var buffer = new byte[1 << 20];
             var address = IntPtr.Zero;
+            var firstQuery = true;
 
-            while (VirtualQueryEx(h, address, out var info, (IntPtr)Marshal.SizeOf<MemoryBasicInformation>()) != IntPtr.Zero)
+            while (true)
             {
+                if (VirtualQueryEx(h, address, out var info, (IntPtr)Marshal.SizeOf<MemoryBasicInformation>()) == IntPtr.Zero)
+                {
+                    // A failure on the very first query means the walk never started (usually a
+                    // handle without PROCESS_QUERY_INFORMATION) — report it instead of pretending
+                    // the scan found nothing.
+                    if (firstQuery)
+                    {
+                        throw new InvalidOperationException(
+                            $"VirtualQueryEx failed at the start of the scan (win32 error {Marshal.GetLastWin32Error()})");
+                    }
+
+                    break;
+                }
+
+                firstQuery = false;
+
                 var regionSize = (long)info.RegionSize;
                 if (regionSize <= 0)
                 {
@@ -334,6 +362,9 @@ namespace McpBridge.Memory
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr VirtualQueryEx(IntPtr hProcess, IntPtr lpAddress, out MemoryBasicInformation lpBuffer, IntPtr dwLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, int dwProcessId);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct MemoryBasicInformation
