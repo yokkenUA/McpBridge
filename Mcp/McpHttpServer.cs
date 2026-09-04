@@ -28,6 +28,13 @@ namespace McpBridge.Mcp
         {
             WriteIndented = false,
             DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+
+            // Game floats are genuinely infinite sometimes -- a permanent buff's remaining duration, a
+            // resistance cap, an unset threshold. Plain JSON has no literal for those, so the serializer
+            // THROWS mid-response and the whole tool call fails with nothing readable (hit live on an
+            // Expedition relic object whose buff never expires). Emit them as the named literals instead:
+            // the reader sees "Infinity" / "NaN" rather than losing the entity.
+            NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,
         };
 
         private readonly ToolCatalog catalog;

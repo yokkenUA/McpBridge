@@ -85,10 +85,27 @@ namespace McpBridge.Mcp
 
             this.tools.Add(new ToolDefinition(
                 "plugin_state",
-                "Read another plugin's live settings/state object (public members, primitives only). " +
-                "Useful to check what a plugin already resolved instead of re-deriving it here.",
+                "Read another plugin's live state. With just 'name' it returns the plugin's Settings plus " +
+                "'members': every instance field/property on the plugin, which is the menu for the next call. " +
+                "Pass 'member' to dump one of those by name -- INCLUDING private ones, so a plugin's own " +
+                "resolved working state (caches, per-entity views, computed values) can be read instead of " +
+                "re-deriving it from memory here. Runs on the game thread, so live collections are not " +
+                "being mutated mid-read.",
                 Schema(
-                    new { name = new { type = "string", description = "Plugin name as reported by 'plugins'." } },
+                    new
+                    {
+                        name = new { type = "string", description = "Plugin name as reported by 'plugins'." },
+                        member = new
+                        {
+                            type = "string",
+                            description = "Field or property to dump (private included). Omit for Settings + the member list.",
+                        },
+                        depth = new
+                        {
+                            type = "integer",
+                            description = "How deep to flatten nested objects (default 4, max 8). Lower it if the dump is huge.",
+                        },
+                    },
                     "name"),
                 true,
                 args => this.PluginState(args)));
@@ -102,6 +119,33 @@ namespace McpBridge.Mcp
                         ?? managerType.GetField("Plugins", BindingFlags.Public | BindingFlags.Static)
                         ?? throw new InvalidOperationException("PManager.Plugins not found");
             return field.GetValue(null) is IEnumerable list ? list.Cast<object>() : Array.Empty<object>();
+        }
+
+        /// <summary>Instance fields and properties on a plugin, private included, minus compiler noise.</summary>
+        private static List<string> MemberNames(Type type)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            var names = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var f in type.GetFields(flags))
+            {
+                // Auto-property backing fields duplicate the property under an unusable name.
+                if (f.Name.IndexOf('<') >= 0) continue;
+                names.Add(f.Name);
+            }
+
+            foreach (var pr in type.GetProperties(flags))
+            {
+                if (pr.GetIndexParameters().Length > 0) continue;
+                names.Add(pr.Name);
+            }
+
+            return new List<string>(names);
+        }
+
+        private static bool HasMember(Type type, string name)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            return type.GetField(name, flags) != null || type.GetProperty(name, flags) != null;
         }
 
         private static object Member(object target, string name)
@@ -380,12 +424,36 @@ namespace McpBridge.Mcp
 
                 var plugin = Member(container, "Plugin")
                              ?? throw new InvalidOperationException($"plugin '{name}' has no instance");
-                var settings = Member(plugin, "Settings");
+                var depth = Math.Clamp(ParseInt(args, "depth", 4), 1, 8);
+                var wanted = ParseString(args, "member", null);
+
+                if (string.IsNullOrEmpty(wanted))
+                {
+                    return new
+                    {
+                        name,
+                        type = plugin.GetType().FullName,
+                        members = MemberNames(plugin.GetType()),
+                        settings = Flatten(Member(plugin, "Settings"), depth),
+                    };
+                }
+
+                // Member() already searches NonPublic, which is the point: a plugin's interesting state is
+                // usually private, while the types it holds expose public fields that Flatten can walk.
+                var value = Member(plugin, wanted);
+                if (value == null && !HasMember(plugin.GetType(), wanted))
+                {
+                    throw new InvalidOperationException(
+                        $"'{name}' has no member '{wanted}' — available: " +
+                        string.Join(", ", MemberNames(plugin.GetType())));
+                }
+
                 return new
                 {
                     name,
                     type = plugin.GetType().FullName,
-                    settings = Flatten(settings, 4),
+                    member = wanted,
+                    value = Flatten(value, depth),
                 };
             }
 

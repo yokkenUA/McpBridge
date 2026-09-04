@@ -86,6 +86,18 @@ Atlas tools need the Atlas (WORLD) panel open — that is when GameHelper caches
 | `wait_for` | block until `areaChange`, `uiVisible` (named root), `atlasReady`, or `valueChanged` (address + type) |
 | `plugins` | which plugins GameHelper has loaded, and which are enabled |
 | `plugin_state` | another plugin's live settings/state, flattened to primitives |
+| `offsets_verify` | patch day: run GameHelper's own OffsetHelper sweep and report which `GameOffsets` structs still match the running client, with recovered offset candidates |
+
+`offsets_verify` is the one to reach for after a game update. It drives
+`GameHelper.Ui.OffsetHelperEngine`, which walks the `[StructLayout]` offset structs, reads live
+instances out of the game and runs value-based anchor checks on each field (a component's
+back-pointer to its entity, `First <= Last <= End` on a `StdVector`, a UI element's `Self` pointer
+equalling its own address, pointer fields being in range and readable). The summary is one line per
+struct; `name=<struct>` returns its field table plus `configured -> candidate` offset suggestions,
+which is what you patch `GameOffsets` with. `maxHealth` / `maxMana` / `maxEnergyShield` off the
+character sheet turn otherwise ambiguous vitals into exact anchors. It covers GameHelper's own
+offsets only -- a plugin's private offsets live outside `GameOffsets`, so check those through
+`plugin_state` (if what a plugin resolved reads as empty or nonsense, one of its offsets moved).
 
 `highlight` is the answer to "which one do you mean" — the agent can point at a thing on your screen
 instead of describing an address. Entity markers re-project every frame, so they follow a moving
@@ -115,6 +127,16 @@ likely things to break when the core changes:
 - `UiElementBase`'s constructor — elements are built through the core's own
   `PluginUiElementReflection` helper, which exists for this purpose.
 - `PManager.Plugins` — the loaded-plugin list behind `plugins` / `plugin_state`.
+- `OffsetHelperEngine.RunSweep` and its result types — behind `offsets_verify`. Reflection is also
+  what lets the tool degrade to a clear "this build has no OffsetHelper" message on an older core
+  instead of failing to load.
+
+Two threading details worth knowing if you add tools: a game-thread tool gets `ToolDefinition
+.TimeoutMs` on the render thread (5 s by default — `offsets_verify` asks for 60 s, since a sweep
+walks every struct over several roots), and the JSON writer is configured with
+`AllowNamedFloatingPointLiterals`, because game floats are genuinely infinite sometimes (a permanent
+buff's remaining duration) and plain JSON has no literal for that — without it the serializer throws
+mid-response and the whole call fails with nothing readable.
 
 Memory scanning has four non-obvious requirements, all of which look identical when you get them
 wrong — the scan quietly reports "0 matches":

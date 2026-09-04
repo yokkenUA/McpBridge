@@ -36,6 +36,7 @@ namespace McpBridge.Mcp
             this.Register();
             this.RegisterGameObjects();
             this.RegisterLive();
+            this.RegisterOffsets();
         }
 
         /// <summary>Gets the tool list in MCP <c>tools/list</c> shape.</summary>
@@ -54,7 +55,7 @@ namespace McpBridge.Mcp
                 return tool.Handler(arguments);
             }
 
-            return this.dispatcher.Invoke(() => tool.Handler(arguments), 5000);
+            return this.dispatcher.Invoke(() => tool.Handler(arguments), tool.TimeoutMs);
         }
 
         private static object Schema(object properties, params string[] required) => new
@@ -458,13 +459,20 @@ namespace McpBridge.Mcp
         /// <summary>One MCP tool.</summary>
         internal sealed class ToolDefinition
         {
-            public ToolDefinition(string name, string description, object inputSchema, bool requiresGameThread, Func<JsonElement, object> handler)
+            public ToolDefinition(
+                string name,
+                string description,
+                object inputSchema,
+                bool requiresGameThread,
+                Func<JsonElement, object> handler,
+                int timeoutMs = 5000)
             {
                 this.Name = name;
                 this.Description = description;
                 this.InputSchema = inputSchema;
                 this.RequiresGameThread = requiresGameThread;
                 this.Handler = handler;
+                this.TimeoutMs = timeoutMs;
             }
 
             public string Name { get; }
@@ -474,6 +482,9 @@ namespace McpBridge.Mcp
             public object InputSchema { get; }
 
             public bool RequiresGameThread { get; }
+
+            /// <summary>How long the game thread may spend on this tool. Most are instant; a sweep is not.</summary>
+            public int TimeoutMs { get; }
 
             public Func<JsonElement, object> Handler { get; }
         }
