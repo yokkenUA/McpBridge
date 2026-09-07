@@ -180,6 +180,17 @@ namespace McpBridge.Mcp
                 return value.ToString();
             }
 
+            // A System.Type is metadata, not game data, and walking it detonates: reflection exposes
+            // DeclaringMethod / TypeId / nested attribute graphs, and most of those THROW when read
+            // (they came back as "unreadable: Exception has been thrown by the target of an
+            // invocation"). One Type in the payload blew a single struct's field table up to 485 KB
+            // and buried the field rows that were the whole point of asking. The name is all a caller
+            // can use anyway.
+            if (value is Type reflected)
+            {
+                return reflected.FullName ?? reflected.Name;
+            }
+
             if (value is Vector2 v2)
             {
                 return new { x = v2.X, y = v2.Y };

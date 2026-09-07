@@ -6,10 +6,12 @@ namespace McpBridge.Mcp
 {
     using System;
     using System.Collections.Generic;
+    using System.Globalization;
     using System.IO;
     using System.Net;
     using System.Text;
     using System.Text.Json;
+    using System.Text.Json.Serialization;
     using System.Threading;
     using System.Threading.Tasks;
 
@@ -35,6 +37,15 @@ namespace McpBridge.Mcp
             // Expedition relic object whose buff never expires). Emit them as the named literals instead:
             // the reader sees "Infinity" / "NaN" rather than losing the entity.
             NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,
+
+            // Same class of failure, found on the patch day after: a field value read out of the
+            // game is boxed into `object`, and System.Text.Json REFUSES IntPtr outright (it is a
+            // platform-dependent pointer type) by throwing NotSupportedException. That killed the
+            // per-struct field table of `offsets_verify` for EVERY struct, not just a degraded one --
+            // and that table is what hands over the recovered `configured -> candidate` offsets, i.e.
+            // precisely what a patch day needs. The summary kept working because its detail is a
+            // string, so the tool looked healthy right up to the point of being useful.
+            Converters = { new IntPtrJsonConverter() },
         };
 
         private readonly ToolCatalog catalog;
@@ -371,6 +382,20 @@ namespace McpBridge.Mcp
             id,
             error = new { code, message = messageText },
         };
+
+        /// <summary>
+        ///     Renders a pointer as a "0x..." string, matching how the rest of the bridge already
+        ///     reports addresses (ToolCatalog.Hex), so a pointer that reaches the wire through an
+        ///     <see cref="object"/>-typed field reads the same as one the tool formatted itself.
+        /// </summary>
+        private sealed class IntPtrJsonConverter : JsonConverter<IntPtr>
+        {
+            public override IntPtr Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+                => throw new NotSupportedException("the bridge is read-only; pointers are never read back");
+
+            public override void Write(Utf8JsonWriter writer, IntPtr value, JsonSerializerOptions options)
+                => writer.WriteStringValue("0x" + ((ulong)value).ToString("X", CultureInfo.InvariantCulture));
+        }
 
         private static string Serialize(object payload) => JsonSerializer.Serialize(payload, JsonOptions);
 
