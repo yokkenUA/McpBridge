@@ -24,7 +24,10 @@ namespace McpBridge.Mcp
     internal sealed partial class ToolCatalog
     {
         /// <summary>Heuristic: leaf UI elements keep their label in a wstring at this offset.</summary>
-        private const int UiElementTextOffset = 0x4C0;
+        // Leaf label wstring. 0.5.5: 0x4C0 -> 0x490 (-0x30: UiElementBase lost 0x18 and the derived text
+        // element another 0x18). Verified by reading a recipe row's text child, which returns its real
+        // label. A stale value here shows up as garbage half-characters in the tree dump.
+        private const int UiElementTextOffset = 0x490;
 
         private static readonly FieldInfo ComponentAddressesField =
             typeof(Entity).GetField("componentAddresses", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -318,6 +321,12 @@ namespace McpBridge.Mcp
                     index = i,
                     address = Hex(child.Address),
                     isVisible = child.IsVisible,
+
+                    // Raw Flags per child. Plugins identify panels by walking a chain of flag
+                    // "fingerprints" (with the 0x800 visible bit masked off), so a tree dump without
+                    // them cannot say WHERE such a walk breaks. It also survives the game backgrounding
+                    // itself: IsVisible goes false everywhere then, while the fingerprints stay readable.
+                    flags = Hex(child.Flags),
                     childCount = child.TotalChildrens,
                     size = new { x = child.Size.X, y = child.Size.Y },
                     text = string.IsNullOrEmpty(childText) ? null : childText,
