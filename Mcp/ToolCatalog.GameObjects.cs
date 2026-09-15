@@ -15,6 +15,7 @@ namespace McpBridge.Mcp
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
     using GameHelper.RemoteObjects.UiElement;
+    using GameOffsets.Objects.UiElement;
     using McpBridge.Memory;
 
     /// <summary>
@@ -293,7 +294,7 @@ namespace McpBridge.Mcp
                 ["size"] = new { x = element.Size.X, y = element.Size.Y },
                 ["scale"] = element.Scale,
                 ["isVisible"] = element.IsVisible,
-                ["flags"] = Hex(element.Flags),
+                ["flags"] = ReadUiFlags(element),
                 ["childCount"] = element.TotalChildrens,
 
                 // Heuristic offset (leaf label), not a GameHelper-maintained field: may be null.
@@ -326,7 +327,7 @@ namespace McpBridge.Mcp
                     // "fingerprints" (with the 0x800 visible bit masked off), so a tree dump without
                     // them cannot say WHERE such a walk breaks. It also survives the game backgrounding
                     // itself: IsVisible goes false everywhere then, while the fingerprints stay readable.
-                    flags = Hex(child.Flags),
+                    flags = ReadUiFlags(child),
                     childCount = child.TotalChildrens,
                     size = new { x = child.Size.X, y = child.Size.Y },
                     text = string.IsNullOrEmpty(childText) ? null : childText,
@@ -335,6 +336,13 @@ namespace McpBridge.Mcp
 
             payload["children"] = children;
             return payload;
+        }
+
+        private static string ReadUiFlags(UiElementBase element)
+        {
+            return GameMemory.TryRead<UiElementBaseOffset>(element.Address, out var data)
+                ? Hex(data.Flags)
+                : null;
         }
 
         private static object DescribeAtlasNode(AtlasMapNode node, bool detailed)
