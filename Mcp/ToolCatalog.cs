@@ -37,6 +37,7 @@ namespace McpBridge.Mcp
             this.RegisterGameObjects();
             this.RegisterLive();
             this.RegisterOffsets();
+            this.RegisterInspect();
         }
 
         /// <summary>Gets the tool list in MCP <c>tools/list</c> shape.</summary>

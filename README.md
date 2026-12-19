@@ -72,6 +72,11 @@ when you already know roughly where to look, pass a window (`startAddress`/`endA
 | `entity` | one entity in full: component name→address map, life, render, mods, buffs, stats (`withStats` / `statsFilter` — the dictionaries hold hundreds of entries) |
 | `ui_roots` | named UI roots GameHelper tracks, with addresses, visibility and child counts |
 | `ui_element` | walk the UI tree from a root or address along a path of child indices |
+| `ui_find_text` | search the UI tree (breadth-first) for elements whose label text or string id contains a query; returns each hit's index path |
+| `ui_at` | every visible element whose on-screen rect contains a point (default: the mouse), smallest first |
+| `ui_tree` | recursive dump of a UI subtree to a depth, under a node budget (path, flags, rect, id, text per node) |
+| `dump` | reflective dump of any `GameHelper.Core` object by member path, e.g. `States.InGameStateObject.CurrentAreaInstance.Player` (`[n]` / `[key]` index collections) |
+| `loaded_files` | game files loaded for the current area (`Core.CurrentAreaLoadedFiles`), substring-filtered |
 | `atlas_nodes` | Atlas nodes: map id, name, grid, biome, state, content, badges, effects, connections (pages via `offset` / `hasMore`) |
 | `atlas_node` | one node by index or grid, plus its raw content tokens and badge ids |
 
