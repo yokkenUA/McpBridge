@@ -36,13 +36,15 @@ namespace McpBridge.Mcp
             this.tools.Add(new ToolDefinition(
                 "highlight",
                 "Outline something on the game overlay so it can be identified on screen: a UI element " +
-                "(by address), an Atlas node (by index or grid), or an entity (by id). Fades on its own.",
+                "(by address), an Atlas node (by index or grid), an entity (by id), or world grid points. Fades on its own.",
                 Schema(new
                 {
                     uiAddress = new { type = "string", description = "UI element address to outline." },
                     atlasIndex = new { type = "integer", description = "Atlas node index to outline." },
                     atlasGrid = new { type = "array", items = new { type = "integer" }, description = "[x,y] Atlas grid position to outline." },
                     entityId = new { type = "integer", description = "Entity id to circle in the world." },
+                    worldGrid = new { type = "array", items = new { }, description = "Area grid point [x,y] (numbers) or a list of points [[x,y],...] to mark in the world; labels default to the point index." },
+                    radius = new { type = "number", description = "With worldGrid: also draw a ground circle of this radius in grid units (default 0 = cross only)." },
                     label = new { type = "string", description = "Text drawn next to the marker." },
                     colour = new { type = "string", description = "red, green, blue, yellow, magenta, cyan, white (default yellow)." },
                     durationMs = new { type = "integer", description = "How long it stays (default 15000, max 600000)." },
@@ -291,6 +293,27 @@ namespace McpBridge.Mcp
                 return new { drawn = "entity", id, path = entity.Path, durationMs = duration };
             }
 
+            if (args.TryGetProperty("worldGrid", out var worldElement) && worldElement.ValueKind == JsonValueKind.Array)
+            {
+                var radius = args.TryGetProperty("radius", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetSingle() : 0f;
+                var items = worldElement.EnumerateArray().ToArray();
+                var points = items.Length > 0 && items[0].ValueKind == JsonValueKind.Array
+                    ? items.Select(p => p.EnumerateArray().Select(v => v.GetSingle()).ToArray()).ToArray()
+                    : new[] { items.Select(v => v.GetSingle()).ToArray() };
+                if (points.Length == 0 || points.Any(p => p.Length != 2))
+                {
+                    throw new InvalidOperationException("worldGrid must be [x,y] or [[x,y],...]");
+                }
+
+                for (var i = 0; i < points.Length; i++)
+                {
+                    var text = points.Length == 1 ? label : (label == null ? i.ToString() : $"{label}{i}");
+                    this.overlay.AddGrid(new System.Numerics.Vector2(points[i][0], points[i][1]), radius, text, colour, duration);
+                }
+
+                return new { drawn = "worldGrid", count = points.Length, radius, durationMs = duration };
+            }
+
             IntPtr address;
             string what;
             if (args.TryGetProperty("uiAddress", out var uiElement) && uiElement.ValueKind != JsonValueKind.Null)
@@ -309,7 +332,7 @@ namespace McpBridge.Mcp
                 var index = ParseInt(args, "atlasIndex", -1);
                 if (index < 0 && (grid == null || grid.Length != 2))
                 {
-                    throw new InvalidOperationException("pass one of uiAddress, atlasIndex, atlasGrid or entityId");
+                    throw new InvalidOperationException("pass one of uiAddress, atlasIndex, atlasGrid, entityId or worldGrid");
                 }
 
                 var node = ResolveAtlasNode(index, grid);

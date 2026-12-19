@@ -273,6 +273,37 @@ namespace McpBridge.Mcp
                 }));
 
             this.tools.Add(new ToolDefinition(
+                "find_bytes",
+                "Scan committed private read-write memory for a byte pattern with wildcards, e.g. " +
+                "\"96 6A ?? 00 36 00\". Finds unaligned data too (dat rows, packed structs) unless alignment is set.",
+                Schema(
+                    new
+                    {
+                        pattern = new { type = "string", description = "Hex bytes separated by spaces; ?? = any byte." },
+                        alignment = new { type = "integer", description = "Only report hits at addresses divisible by this (default 1)." },
+                        maxResults = new { type = "integer", description = "Max addresses returned (default 200)." },
+                        budgetMs = new { type = "integer", description = "Scan time budget in ms (default 45000, max 120000)." },
+                        startAddress = new { type = "string", description = "Lower bound of the scan; with endAddress this turns a full walk into a targeted one." },
+                        endAddress = new { type = "string", description = "Upper bound of the scan." },
+                        nearAddress = new { type = "string", description = "Scan only around this address (see windowMb)." },
+                        windowMb = new { type = "integer", description = "Half-width in MB around nearAddress (default 64)." },
+                    },
+                    "pattern"),
+                false,
+                args =>
+                {
+                    var (from, to) = ParseRange(args);
+                    var result = GameMemory.FindBytes(
+                        ParseString(args, "pattern", string.Empty),
+                        Math.Clamp(ParseInt(args, "alignment", 1), 1, 4096),
+                        Math.Clamp(ParseInt(args, "maxResults", 200), 1, 2000),
+                        Math.Clamp(ParseInt(args, "budgetMs", DefaultScanBudgetMs), 1000, 120000),
+                        from,
+                        to);
+                    return ScanPayload(result, from, to);
+                }));
+
+            this.tools.Add(new ToolDefinition(
                 "find_string",
                 "Scan committed private read-write memory for a UTF-16 substring.",
                 Schema(

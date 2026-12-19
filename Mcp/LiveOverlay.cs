@@ -33,6 +33,9 @@ namespace McpBridge.Mcp
 
             /// <summary>An entity in the world, projected to screen every frame.</summary>
             Entity,
+
+            /// <summary>A point of the current area's grid, projected to screen every frame.</summary>
+            WorldGrid,
         }
 
         /// <summary>Gets the number of markers currently drawn.</summary>
@@ -69,6 +72,23 @@ namespace McpBridge.Mcp
                     Kind = kind,
                     Address = address,
                     EntityId = entityId,
+                    Label = label,
+                    Colour = colour,
+                    ExpiresAt = Environment.TickCount64 + durationMs,
+                });
+            }
+        }
+
+        /// <summary>Adds a world-grid point marker (grid units of the current area).</summary>
+        public void AddGrid(Vector2 grid, float radius, string label, Vector4 colour, int durationMs)
+        {
+            lock (this.sync)
+            {
+                this.markers.Add(new Marker
+                {
+                    Kind = MarkerKind.WorldGrid,
+                    Grid = grid,
+                    Radius = radius,
                     Label = label,
                     Colour = colour,
                     ExpiresAt = Environment.TickCount64 + durationMs,
@@ -188,6 +208,9 @@ namespace McpBridge.Mcp
                         case MarkerKind.Entity:
                             DrawEntityMarker(drawList, marker);
                             break;
+                        case MarkerKind.WorldGrid:
+                            DrawGridMarker(drawList, marker);
+                            break;
                     }
                 }
                 catch (Exception)
@@ -233,6 +256,44 @@ namespace McpBridge.Mcp
             }
         }
 
+        private static void DrawGridMarker(ImDrawListPtr drawList, Marker marker)
+        {
+            var area = Core.States.InGameStateObject.CurrentAreaInstance;
+            var world = Core.States.InGameStateObject.CurrentWorldInstance;
+            var ratio = area.WorldToGridConvertor;
+            float Height(Vector2 g)
+            {
+                var heights = area.GridHeightData;
+                int x = (int)g.X, y = (int)g.Y;
+                return y >= 0 && y < heights.Length && x >= 0 && x < heights[y].Length ? heights[y][x] : 0f;
+            }
+
+            Vector2 Project(Vector2 g) => world.WorldToScreen(g * ratio, Height(g));
+
+            var colour = ImGuiHelper.Color(marker.Colour);
+            var centre = Project(marker.Grid);
+            if (marker.Radius > 0f)
+            {
+                // Ground circle of the given radius in grid units, so its shape shows the iso projection.
+                const int segments = 24;
+                Span<Vector2> points = stackalloc Vector2[segments];
+                for (var i = 0; i < segments; i++)
+                {
+                    var a = MathF.PI * 2f * i / segments;
+                    points[i] = Project(marker.Grid + new Vector2(MathF.Cos(a), MathF.Sin(a)) * marker.Radius);
+                }
+
+                drawList.AddPolyline(ref points[0], segments, colour, ImDrawFlags.Closed, 2f);
+            }
+
+            drawList.AddLine(centre - new Vector2(8f, 0f), centre + new Vector2(8f, 0f), colour, 2f);
+            drawList.AddLine(centre - new Vector2(0f, 8f), centre + new Vector2(0f, 8f), colour, 2f);
+            if (!string.IsNullOrEmpty(marker.Label))
+            {
+                drawList.AddText(centre + new Vector2(10f, -18f), colour, marker.Label);
+            }
+        }
+
         /// <summary>What a <see cref="Wait"/> ended up doing.</summary>
         internal sealed class WaitOutcome
         {
@@ -254,6 +315,10 @@ namespace McpBridge.Mcp
             public IntPtr Address { get; set; }
 
             public uint EntityId { get; set; }
+
+            public Vector2 Grid { get; set; }
+
+            public float Radius { get; set; }
 
             public string Label { get; set; }
 

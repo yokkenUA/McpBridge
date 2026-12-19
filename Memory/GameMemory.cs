@@ -213,6 +213,107 @@ namespace McpBridge.Memory
                 });
         }
 
+        /// <summary>
+        ///     Heap scan for a byte pattern: hex bytes separated by spaces, "??" = wildcard
+        ///     (e.g. "96 6A ?? 00 36 00"). Hits are reported only at offsets that are a multiple
+        ///     of <paramref name="alignment"/>. A match that straddles a 1 MB read chunk is missed.
+        /// </summary>
+        public static ScanResult FindBytes(string pattern, int alignment, int maxResults, int budgetMs, long rangeStart = 0, long rangeEnd = 0)
+        {
+            var tokens = (pattern ?? string.Empty).Split(new[] { ' ', ',', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var bytes = new byte[tokens.Length];
+            var mask = new bool[tokens.Length];
+            for (var i = 0; i < tokens.Length; i++)
+            {
+                var t = tokens[i];
+                if (t == "?" || t == "??")
+                {
+                    continue;
+                }
+
+                bytes[i] = Convert.ToByte(t, 16);
+                mask[i] = true;
+            }
+
+            // Anchor on the longest literal run so IndexOf (vectorised) does the heavy lifting.
+            int anchorStart = -1, anchorLen = 0;
+            for (var i = 0; i < mask.Length;)
+            {
+                if (!mask[i])
+                {
+                    i++;
+                    continue;
+                }
+
+                var j = i;
+                while (j < mask.Length && mask[j])
+                {
+                    j++;
+                }
+
+                if (j - i > anchorLen)
+                {
+                    anchorStart = i;
+                    anchorLen = j - i;
+                }
+
+                i = j;
+            }
+
+            if (anchorLen == 0)
+            {
+                throw new ArgumentException("pattern needs at least one non-wildcard byte");
+            }
+
+            var anchor = bytes.AsSpan(anchorStart, anchorLen).ToArray();
+            var align = Math.Max(1, alignment);
+            return ScanRegions(
+                budgetMs,
+                rangeStart,
+                rangeEnd,
+                (regionBase, buffer, read, results, total) =>
+                {
+                    var haystack = buffer.AsSpan(0, read);
+                    var position = anchorStart;
+                    while (position <= read - (bytes.Length - anchorStart))
+                    {
+                        var found = haystack.Slice(position).IndexOf(anchor);
+                        if (found < 0)
+                        {
+                            break;
+                        }
+
+                        var at = position + found - anchorStart;
+                        position += found + 1;
+                        if (at < 0 || at + bytes.Length > read || ((long)regionBase + at) % align != 0)
+                        {
+                            continue;
+                        }
+
+                        var ok = true;
+                        for (var k = 0; k < bytes.Length; k++)
+                        {
+                            if (mask[k] && buffer[at + k] != bytes[k])
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+
+                        if (!ok)
+                        {
+                            continue;
+                        }
+
+                        total[0]++;
+                        if (results.Count < maxResults)
+                        {
+                            results.Add(regionBase + at);
+                        }
+                    }
+                });
+        }
+
         /// <summary>Drops the cached handle (plugin disabled / game restarted).</summary>
         public static void Reset()
         {
