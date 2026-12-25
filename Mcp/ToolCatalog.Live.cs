@@ -111,6 +111,88 @@ namespace McpBridge.Mcp
                     "name"),
                 true,
                 args => this.PluginState(args)));
+
+            this.tools.Add(new ToolDefinition(
+                "reload_plugin",
+                "Reload a plugin's DLL from disk (after rebuilding it), keeping whether it was enabled -- the " +
+                "same as Settings -> Plugins -> Reload, without clicking. Pass 'name' for one plugin, or omit it " +
+                "(or '*') to reload all of them. Waits for the reload and reports the result. Reloading this " +
+                "bridge itself (or all plugins) drops the connection, so that is only queued: wait a moment and " +
+                "call 'status' again. Needs a GameHelper build with the public reload API.",
+                Schema(new
+                {
+                    name = new { type = "string", description = "Plugin name as reported by 'plugins'. Omit or '*' for all plugins." },
+                }),
+                false,
+                args => ReloadPlugin(args)));
+        }
+
+        // Generous: the reload runs on the next frame, and a plugin's SaveSettings/OnDisable/OnEnable
+        // plus the assembly load all happen inside it.
+        private const int ReloadWaitMs = 20000;
+
+        // A reload of the bridge itself closes this HTTP listener, which would cut the reply off.
+        // Answer first, then ask GameHelper for the reload once the response is on the wire.
+        private const int SelfReloadDelayMs = 500;
+
+        private static object ReloadPlugin(JsonElement args)
+        {
+            var name = ParseString(args, "name", string.Empty)?.Trim() ?? string.Empty;
+            bool all = name.Length == 0 || name == "*";
+
+            // Resolved by reflection so the bridge still loads on a GameHelper without this API.
+            var reloader = typeof(Core).Assembly.GetType("GameHelper.Plugin.PluginReloader");
+            var request = reloader?.GetMethod(
+                "RequestReload", BindingFlags.Public | BindingFlags.Static, new[] { typeof(string) });
+            if (request == null)
+            {
+                return new
+                {
+                    supported = false,
+                    error = "this GameHelper build has no public plugin reload API (GameHelper.Plugin.PluginReloader); " +
+                            "update GameHelper, or use Settings -> Plugins -> Reload all plugins",
+                };
+            }
+
+            var selfName = typeof(ToolCatalog).Assembly.GetName().Name;
+            if (all || string.Equals(name, selfName, StringComparison.OrdinalIgnoreCase))
+            {
+                var target = all ? null : name;
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    await System.Threading.Tasks.Task.Delay(SelfReloadDelayMs).ConfigureAwait(false);
+                    request.Invoke(null, new object[] { target });
+                });
+                return new
+                {
+                    queued = true,
+                    name = all ? "*" : name,
+                    note = "the bridge reloads too, so this connection drops; call 'status' again in a few seconds",
+                };
+            }
+
+            var task = (System.Threading.Tasks.Task)request.Invoke(null, new object[] { name });
+            if (!task.Wait(ReloadWaitMs))
+            {
+                return new
+                {
+                    queued = true,
+                    completed = false,
+                    name,
+                    note = $"still pending after {ReloadWaitMs} ms (GameHelper not rendering frames?); it runs on the next frame",
+                };
+            }
+
+            var result = task.GetType().GetProperty("Result")?.GetValue(task);
+            return new
+            {
+                completed = true,
+                name = result == null ? name : Member(result, "Name") ?? name,
+                success = result == null ? null : Member(result, "Success"),
+                enabled = result == null ? null : Member(result, "Enabled"),
+                loadedCount = result == null ? null : Member(result, "LoadedCount"),
+                error = result == null ? null : Member(result, "Error"),
+            };
         }
 
         private static IEnumerable<object> PluginContainers()

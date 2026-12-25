@@ -7,7 +7,8 @@ Code can ask the game direct questions — *what is around me, what does this UI
 on the Atlas, what changed at this address* — and get structured answers instead of guesses or
 screenshots.
 
-Everything is **read-only**. No tool writes game memory, sends input, or automates play.
+Everything is **read-only** towards the game. No tool writes game memory, sends input, or automates play.
+The one action, `reload_plugin`, only reloads GameHelper plugins from disk.
 
 ## Why a plugin
 
@@ -91,6 +92,7 @@ Atlas tools need the Atlas (WORLD) panel open — that is when GameHelper caches
 | `wait_for` | block until `areaChange`, `uiVisible` (named root), `atlasReady`, or `valueChanged` (address + type) |
 | `plugins` | which plugins GameHelper has loaded, and which are enabled |
 | `plugin_state` | another plugin's live settings/state, flattened to primitives |
+| `reload_plugin` | reload one plugin's DLL from disk (or all, with no name), keeping whether it was enabled; reloading the bridge itself only queues it |
 | `offsets_verify` | patch day: run GameHelper's own OffsetHelper sweep and report which `GameOffsets` structs still match the running client, with recovered offset candidates |
 
 `offsets_verify` is the one to reach for after a game update. It drives
@@ -132,6 +134,8 @@ likely things to break when the core changes:
 - `UiElementBase`'s constructor — elements are built through the core's own
   `PluginUiElementReflection` helper, which exists for this purpose.
 - `PManager.Plugins` — the loaded-plugin list behind `plugins` / `plugin_state`.
+- `GameHelper.Plugin.PluginReloader` (public, newer cores only) — behind `reload_plugin`. Found by
+  reflection so an older core still loads the plugin; the tool then reports it is unsupported.
 - `OffsetHelperEngine.RunSweep` and its result types — behind `offsets_verify`. Reflection is also
   what lets the tool degrade to a clear "this build has no OffsetHelper" message on an older core
   instead of failing to load.
@@ -158,5 +162,6 @@ wrong — the scan quietly reports "0 matches":
 
 ## Safety
 
-Read-only by construction: there is no write, no input injection, and no automation. The endpoint
+Read-only towards the game by construction: there is no memory write, no input injection, and no
+automation. `reload_plugin` acts on GameHelper itself (plugin assemblies), never on the game. The endpoint
 listens on loopback only, and only while GameHelper runs with the plugin enabled.
